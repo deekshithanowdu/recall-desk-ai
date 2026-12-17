@@ -67,6 +67,7 @@ export default function App() {
   }, [refreshHealth, loadAllData]);
 
   useEffect(() => {
+    document.title = 'RecallDesk AI — Intelligent Customer Support';
     let active = true;
     setLoading(true);
     Promise.all([refreshHealth(), loadAllData()]).finally(() => {
