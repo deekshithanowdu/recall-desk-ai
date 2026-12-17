@@ -41,12 +41,20 @@ export const api = {
 
   sendChatMessage: (payload) =>
     request('/chat/message', { method: 'POST', body: JSON.stringify(payload) }),
+  transcribeVoice: (payload) =>
+    request('/voice/transcribe', { method: 'POST', body: JSON.stringify(payload) }),
   compareResponses: (payload) =>
     request('/chat/compare', { method: 'POST', body: JSON.stringify(payload) }),
   getBenchmarks: () => request('/chat/benchmarks'),
+  getSimulatorScenarios: () => request('/chat/simulator'),
+  runSimulator: (payload) =>
+    request('/chat/simulate', { method: 'POST', body: JSON.stringify(payload) }),
+  evaluateResponse: (payload) =>
+    request('/chat/evaluate', { method: 'POST', body: JSON.stringify(payload) }),
 
   getCustomerMemories: (customerId, q) =>
     request(`/memories/${customerId}${q ? `?q=${encodeURIComponent(q)}` : ''}`),
+  getMemoryGraph: (customerId) => request(`/memories/${customerId}/graph`),
   testRecall: (customerId, query) =>
     request(`/memories/${customerId}/recall`, {
       method: 'POST',
@@ -62,7 +70,44 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ content, context, category }),
     }),
+  submitMemoryFeedback: (customerId, payload) =>
+    request(`/memories/${customerId}/feedback`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  correctMemoryUnit: (customerId, unitId, payload) =>
+    request(`/memories/${customerId}/unit/${encodeURIComponent(unitId || 'new')}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteMemoryUnit: (customerId, unitId) =>
+    request(`/memories/${customerId}/unit/${encodeURIComponent(unitId)}`, {
+      method: 'DELETE',
+    }),
   getBankConfig: (customerId) => request(`/memories/${customerId}/config`),
+
+  addConversationNote: (id, payload) =>
+    request(`/conversations/${id}/notes`, { method: 'POST', body: JSON.stringify(payload) }),
+  handoffConversation: (id, payload) =>
+    request(`/conversations/${id}/handoff`, { method: 'POST', body: JSON.stringify(payload) }),
+  submitMessageFeedback: (id, payload) =>
+    request(`/conversations/${id}/feedback`, { method: 'POST', body: JSON.stringify(payload) }),
+  reopenConversation: (id) =>
+    request(`/conversations/${id}/reopen`, { method: 'POST' }),
+
+  getApprovals: () => request('/approvals'),
+  resolveApproval: (id, payload) =>
+    request(`/approvals/${id}/resolve`, { method: 'POST', body: JSON.stringify(payload) }),
+
+  getCustomerIntelligence: (id) => request(`/customers/${id}/intelligence`),
+  getProactiveInsights: () => request('/insights/proactive'),
+  askBusinessInsights: (payload) =>
+    request('/insights/ask', { method: 'POST', body: JSON.stringify(payload) }),
+  getChannelsStatus: () => request('/channels/status'),
+  formatChannelReply: (payload) =>
+    request('/channels/format', { method: 'POST', body: JSON.stringify(payload) }),
+  dispatchChannelMessage: (payload) =>
+    request('/channels/dispatch', { method: 'POST', body: JSON.stringify(payload) }),
 
   getKnowledgeBase: (q) =>
     request(`/knowledge-base${q ? `?q=${encodeURIComponent(q)}` : ''}`),
@@ -70,6 +115,16 @@ export const api = {
     request('/knowledge-base', { method: 'POST', body: JSON.stringify(payload) }),
   updateKnowledgeBaseArticle: (id, payload) =>
     request(`/knowledge-base/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  uploadKnowledgeDocument: (payload) =>
+    request('/knowledge-base/upload', { method: 'POST', body: JSON.stringify(payload) }),
+  getKnowledgeDiagnostics: () => request('/knowledge-base/diagnostics'),
+
+  getAdminOverview: () => request('/admin/overview'),
+  updateSettings: (payload) =>
+    request('/admin/settings', { method: 'POST', body: JSON.stringify(payload) }),
+  exportBackup: () => request('/admin/export'),
+  restoreBackup: (snapshot) =>
+    request('/admin/restore', { method: 'POST', body: JSON.stringify({ snapshot }) }),
   getAnalytics: () => request('/analytics'),
   getActivityLogs: (params = {}) => {
     const qs = new URLSearchParams();

@@ -6,9 +6,9 @@ export function createInitialSeedData() {
       {
         id: 'CUST001',
         bankId: 'recalldesk_cust001',
-        name: 'Sarah Johnson',
-        email: 'sarah.johnson@example.com',
-        phone: '+1 (555) 234-8910',
+        name: 'Deekshitha',
+        email: 'deekshithanowdu@gmail.com',
+        phone: '+91 98480 12345',
         tier: 'Priority Member',
         orderReference: 'ORD1024',
         simulatedOrders: [
@@ -38,9 +38,9 @@ export function createInitialSeedData() {
       {
         id: 'CUST002',
         bankId: 'recalldesk_cust002',
-        name: 'Marcus Vance',
-        email: 'marcus.vance@northstar-ops.io',
-        phone: '+1 (555) 482-1190',
+        name: 'Pragna',
+        email: 'pragna@gmail.com',
+        phone: '+91 98491 23456',
         tier: 'Business Pro',
         orderReference: 'ORD2048',
         simulatedOrders: [
@@ -81,9 +81,9 @@ export function createInitialSeedData() {
       {
         id: 'CUST003',
         bankId: 'recalldesk_cust003',
-        name: 'Elena Rostova',
-        email: 'elena.r@atelierstudio.co',
-        phone: '+1 (555) 790-3342',
+        name: 'Sindhu',
+        email: 'sindhu@gmail.com',
+        phone: '+91 98662 34567',
         tier: 'Enterprise',
         orderReference: 'ORD3091',
         simulatedOrders: [
@@ -121,6 +121,38 @@ export function createInitialSeedData() {
         createdAt: '2026-12-08T11:00:00.000Z',
         updatedAt: '2026-12-15T16:45:00.000Z',
       },
+      {
+        id: 'CUST004',
+        bankId: 'recalldesk_cust004',
+        name: 'Sahithi',
+        email: 'sahithi@gmail.com',
+        phone: '+91 97013 45678',
+        tier: 'Priority Member',
+        orderReference: 'ORD4012',
+        simulatedOrders: [
+          {
+            orderId: 'ORD4012',
+            item: 'KeyChron Pro Mechanical Keyboard',
+            simulatedStatus: 'Out for Delivery',
+            simulatedEta: '1-2 business days (Simulated)',
+            lastUpdated: '2026-12-16T09:30:00.000Z',
+            isSimulated: true,
+            disclaimer: 'Simulated demo order status — not connected to live carrier systems.',
+          },
+        ],
+        preferences: {
+          channel: 'WhatsApp',
+          notificationFrequency: 'Fewer notifications',
+          responseStyle: 'Balanced',
+          language: 'English',
+        },
+        previousComplaints: [],
+        notes: [
+          'Prefers concise WhatsApp/email milestone alerts.',
+        ],
+        createdAt: '2026-12-11T09:00:00.000Z',
+        updatedAt: '2026-12-16T09:30:00.000Z',
+      },
     ],
     conversations: [
       {
@@ -147,13 +179,13 @@ export function createInitialSeedData() {
             id: 'MSG-2',
             role: 'assistant',
             content:
-              'Got it, Marcus. Since you already tested an alternate 4K cable and firmware reset on ORD2048, we will skip repeat troubleshooting and ship a replacement hub. I have noted your preference for short replies.',
+              'Got it, Pragna. Since you already tested an alternate 4K cable and firmware reset on ORD2048, we will skip repeat troubleshooting and ship a replacement hub. I have noted your preference for short replies.',
             timestamp: '2026-12-12T10:15:30.000Z',
             model: 'openai/gpt-oss-120b',
             durationMs: 640,
             recalledMemories: [],
             retainedMemory:
-              'Customer Marcus Vance (ORD2048) reported dead HDMI port, already tried 4K cable swap and firmware reset; prefers concise short replies.',
+              'Customer Pragna (ORD2048) reported dead HDMI port, already tried 4K cable swap and firmware reset; prefers concise short replies.',
           },
         ],
       },
@@ -181,13 +213,13 @@ export function createInitialSeedData() {
             id: 'MSG-4',
             role: 'assistant',
             content:
-              'Thank you for letting us know, Elena. I have noted that ORD3091 is held for tax-exempt billing verification and that you already re-uploaded the VAT certificate and cleared browser cache. I will keep notifications minimal via email while this is reviewed.',
+              'Thank you for letting us know, Sindhu. I have noted that ORD3091 is held for tax-exempt billing verification and that you already re-uploaded the VAT certificate and cleared browser cache. I will keep notifications minimal via email while this is reviewed.',
             timestamp: '2026-12-15T11:30:40.000Z',
             model: 'openai/gpt-oss-120b',
             durationMs: 710,
             recalledMemories: [],
             retainedMemory:
-              'Elena Rostova (ORD3091) reported recurring tax-exempt billing hold; already tried VAT re-upload and cache clear; prefers minimal email notifications.',
+              'Sindhu (ORD3091) reported recurring tax-exempt billing hold; already tried VAT re-upload and cache clear; prefers minimal email notifications.',
           },
         ],
       },

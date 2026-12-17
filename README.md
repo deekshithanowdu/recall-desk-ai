@@ -109,11 +109,11 @@ npm run dev
 
 ---
 
-## Demo Scenario (Sarah Johnson · `CUST001` · `ORD1024`)
+## Demo Scenario (Deekshitha · `CUST001` · `ORD1024`)
 
 1. **Session 1**: `"My order ORD1024 is delayed. I prefer email updates."` → Agent acknowledges the delay and retains `ORD1024` + email preference in Hindsight.
-2. **Session 2 (New Conversation)**: `"Can you remember my previous issue?"` → Agent recalls `ORD1024` and Sarah's email preference across sessions.
-3. **Session 3 (New Conversation)**: `"Please send fewer updates."` → Agent updates Sarah's preference to fewer email updates and retains the change.
+2. **Session 2 (New Conversation)**: `"Can you remember my previous issue?"` → Agent recalls `ORD1024` and Deekshitha's email preference across sessions.
+3. **Session 3 (New Conversation)**: `"Please send fewer updates."` → Agent updates Deekshitha's preference to fewer email updates and retains the change.
 4. **Session 4 (New Conversation)**: `"What is my preferred communication method?"` → Agent recalls and confirms email updates with fewer notifications.
 
 ---

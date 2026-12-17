@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { BookOpen, Edit3, Plus, Search, X } from 'lucide-react';
+import { AlertTriangle, BookOpen, Edit3, Plus, Search, Upload, X } from 'lucide-react';
 import { api } from '../services/api';
 
 const CATEGORIES = ['Delivery', 'Product Quality', 'Payment', 'Refund', 'General Support'];
@@ -7,8 +7,10 @@ const CATEGORIES = ['Delivery', 'Product Quality', 'Payment', 'Refund', 'General
 export default function KnowledgeBaseModal({ open, onClose }) {
   const [query, setQuery] = useState('');
   const [articles, setArticles] = useState([]);
+  const [diagnostics, setDiagnostics] = useState(null);
   const [loading, setLoading] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState('');
   const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState({
     title: '',
@@ -20,10 +22,47 @@ export default function KnowledgeBaseModal({ open, onClose }) {
 
   const loadArticles = () => {
     setLoading(true);
-    api
-      .getKnowledgeBase(query)
-      .then((res) => setArticles(res.articles || []))
+    Promise.all([
+      api.getKnowledgeBase(query),
+      api.getKnowledgeDiagnostics().catch(() => null),
+    ])
+      .then(([res, diag]) => {
+        setArticles(res.articles || []);
+        setDiagnostics(diag);
+      })
       .finally(() => setLoading(false));
+  };
+
+  const handleFileUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadStatus('');
+    try {
+      let text = await file.text();
+      if (file.name.toLowerCase().endsWith('.pdf')) {
+        // Extract printable text spans from PDF stream fallback if plain PDF; advise text/paste if unreadable
+        const printable = (text.match(/[A-Za-z0-9.,;:'"!?()\-/\s]{18,}/g) || []).join(' ').trim();
+        if (printable.length < 40) {
+          setUploadStatus(
+            'Binary/scanned PDF detected — please copy/paste the policy text into Add Policy for accurate indexing.'
+          );
+          return;
+        }
+        text = printable.slice(0, 4000);
+      }
+      await api.uploadKnowledgeDocument({
+        title: file.name.replace(/\.[^/.]+$/, ''),
+        category: 'General Support',
+        content: text.slice(0, 6000),
+        filename: file.name,
+      });
+      setUploadStatus(`Uploaded & indexed "${file.name}" into Knowledge Base.`);
+      loadArticles();
+    } catch (err) {
+      setUploadStatus(`Upload failed: ${err.message}`);
+    } finally {
+      e.target.value = '';
+    }
   };
 
   useEffect(() => {
@@ -77,6 +116,16 @@ export default function KnowledgeBaseModal({ open, onClose }) {
             </div>
           </div>
           <div className="flex items-center gap-2">
+            <label className="cursor-pointer inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-[#EEF0FF] px-3 py-1.5 text-xs font-semibold text-[#4F46E5] hover:bg-indigo-100">
+              <Upload className="h-3.5 w-3.5" />
+              Upload Doc/PDF
+              <input
+                type="file"
+                accept=".txt,.md,.csv,.json,.pdf"
+                onChange={handleFileUpload}
+                className="hidden"
+              />
+            </label>
             <button
               onClick={() => {
                 setEditingId(null);
@@ -110,6 +159,22 @@ export default function KnowledgeBaseModal({ open, onClose }) {
         </div>
 
         <div className="max-h-[60vh] overflow-y-auto p-6 space-y-3">
+          {uploadStatus && (
+            <div className="rounded-xl border border-indigo-200 bg-[#EEF0FF] p-3 text-xs text-[#4F46E5]">
+              {uploadStatus}
+            </div>
+          )}
+          {diagnostics?.gaps?.length > 0 && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 space-y-1">
+              <div className="flex items-center gap-1.5 font-bold">
+                <AlertTriangle className="h-3.5 w-3.5" />
+                Knowledge Gap Diagnostics
+              </div>
+              {diagnostics.gaps.map((g, idx) => (
+                <div key={idx}>• {g}</div>
+              ))}
+            </div>
+          )}
           {showAdd && (
             <form
               onSubmit={handleSave}

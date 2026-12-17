@@ -178,6 +178,7 @@ export default function App() {
           customers={customers}
           conversations={conversations}
           onContinueConversation={handleContinueConversation}
+          onDataUpdated={loadAllData}
         />
       )}
 
@@ -194,8 +195,10 @@ export default function App() {
 
       {activeTab === 'activity' && (
         <ActivityPage
+          customers={customers}
           activityLogs={activityLogs}
           recentTraces={analytics?.recentTraces || []}
+          health={health}
           onRefresh={loadAllData}
         />
       )}

@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Bot,
   BrainCircuit,
   Calendar,
   CheckCircle2,
@@ -8,11 +9,50 @@ import {
   Gauge,
   MessageSquare,
   Repeat,
+  Send,
   ShieldCheck,
+  Sparkles,
   Users,
 } from 'lucide-react';
+import { api } from '../services/api';
+import { formatTimestamp } from '../components/StatusBadge';
+
+const PRESET_QUESTIONS = [
+  'What are the most common customer complaints this week?',
+  'Which customers have unresolved issues?',
+  'What problems are repeatedly reported?',
+  'What improvements should our business prioritize?',
+];
 
 export default function AnalyticsPage({ analytics }) {
+  const [subTab, setSubTab] = useState('metrics');
+  const [proactive, setProactive] = useState(null);
+  const [question, setQuestion] = useState(PRESET_QUESTIONS[0]);
+  const [asking, setAsking] = useState(false);
+  const [insightsHistory, setInsightsHistory] = useState([]);
+
+  useEffect(() => {
+    api
+      .getProactiveInsights()
+      .then((res) => {
+        setProactive(res);
+        setInsightsHistory(res.businessInsightsHistory || []);
+      })
+      .catch(() => {});
+  }, [analytics?.summary?.totalConversations]);
+
+  const handleAskInsights = async (qOverride) => {
+    const q = (qOverride ?? question).trim();
+    if (!q || asking) return;
+    setAsking(true);
+    try {
+      const res = await api.askBusinessInsights({ question: q });
+      setInsightsHistory((prev) => [res, ...prev.slice(0, 9)]);
+    } finally {
+      setAsking(false);
+    }
+  };
+
   const s = analytics?.summary || {};
   const complaints = analytics?.commonComplaints || [];
   const sentiment = analytics?.sentimentDistribution || { Positive: 0, Neutral: 0, Negative: 0 };
@@ -26,11 +66,154 @@ export default function AnalyticsPage({ analytics }) {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-xl font-bold text-slate-900">Support Analytics</h2>
-        <p className="text-xs text-slate-500">
-          Real-time operational metrics calculated from live conversations, complaints, Groq inference, and Hindsight memory logs.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-bold text-slate-900">Support Analytics &amp; Business Insights</h2>
+          <p className="text-xs text-slate-500">
+            Real-time operational metrics, SLA compliance, token usage, proactive alerts, and executive Business Insights Agent.
+          </p>
+        </div>
+
+        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 text-xs font-semibold shadow-sm">
+          <button
+            onClick={() => setSubTab('metrics')}
+            className={`rounded-lg px-3 py-1.5 transition ${
+              subTab === 'metrics' ? 'bg-[#635BFF] text-white shadow-sm' : 'text-slate-600'
+            }`}
+          >
+            Performance &amp; SLA Metrics
+          </button>
+          <button
+            onClick={() => setSubTab('insights')}
+            className={`rounded-lg px-3 py-1.5 transition ${
+              subTab === 'insights' ? 'bg-[#635BFF] text-white shadow-sm' : 'text-slate-600'
+            }`}
+          >
+            Business Insights Agent
+          </button>
+        </div>
+      </div>
+
+      {subTab === 'insights' && (
+        <div className="space-y-5">
+          <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm space-y-4">
+            <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+              <Sparkles className="h-4 w-4 text-[#635BFF]" />
+              Ask the Business Insights Agent
+            </div>
+            <div className="flex gap-2">
+              <input
+                value={question}
+                onChange={(e) => setQuestion(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && handleAskInsights()}
+                placeholder="Ask about complaint spikes, unresolved issues, churn risks..."
+                className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm focus:bg-white focus:outline-none"
+              />
+              <button
+                onClick={() => handleAskInsights()}
+                disabled={asking || !question.trim()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#635BFF] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#5249F5] disabled:opacity-50"
+              >
+                <Send className="h-3.5 w-3.5" />
+                {asking ? 'Analyzing...' : 'Analyze Data'}
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {PRESET_QUESTIONS.map((q) => (
+                <button
+                  key={q}
+                  onClick={() => {
+                    setQuestion(q);
+                    handleAskInsights(q);
+                  }}
+                  className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs text-slate-600 hover:border-[#635BFF] hover:text-[#4F46E5]"
+                >
+                  {q}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            {insightsHistory.map((item) => (
+              <div key={item.id} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-[#4F46E5] flex items-center gap-1.5">
+                    <Bot className="h-4 w-4" />
+                    {item.question}
+                  </span>
+                  <span className="text-slate-400">
+                    {item.durationMs}ms · {formatTimestamp(item.timestamp)}
+                  </span>
+                </div>
+                <div className="text-sm text-slate-800 whitespace-pre-wrap leading-relaxed">
+                  {item.answer}
+                </div>
+              </div>
+            ))}
+            {insightsHistory.length === 0 && (
+              <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-10 text-center text-xs text-slate-500">
+                Select a preset question or ask your own to analyze live customer support data.
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {subTab === 'metrics' && (
+      <div className="space-y-6">
+      {proactive?.alerts?.length > 0 && (
+        <div className="grid gap-3 md:grid-cols-2">
+          {proactive.alerts.map((al, i) => (
+            <div key={i} className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 text-xs">
+              <div className="flex items-center gap-1.5 font-bold text-amber-950">
+                <AlertTriangle className="h-4 w-4 text-amber-700" />
+                Proactive Alert: {al.title}
+              </div>
+              <p className="mt-1 text-amber-900">{al.detail}</p>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Operational KPI Strip: SLA, FCR, First Response, Tokens */}
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+        <div className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm">
+          <div className="text-slate-500 font-semibold uppercase text-[10px]">SLA Compliance</div>
+          <div className="mt-1 text-xl font-bold text-slate-900">
+            {s.slaComplianceRate !== null && s.slaComplianceRate !== undefined ? `${s.slaComplianceRate}%` : 'N/A'}
+          </div>
+          <div className="text-[11px] text-slate-500">{s.slaBreachedCount ?? 0} overdue thread(s)</div>
+        </div>
+        <div className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm">
+          <div className="text-slate-500 font-semibold uppercase text-[10px]">First Contact Resolution</div>
+          <div className="mt-1 text-xl font-bold text-slate-900">
+            {s.firstContactResolutionRate !== null && s.firstContactResolutionRate !== undefined
+              ? `${s.firstContactResolutionRate}%`
+              : 'N/A'}
+          </div>
+          <div className="text-[11px] text-slate-500">
+            Ticket Rate: {s.ticketResolutionRate ?? 0}%
+          </div>
+        </div>
+        <div className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm">
+          <div className="text-slate-500 font-semibold uppercase text-[10px]">First Response / Resolution</div>
+          <div className="mt-1 text-xl font-bold text-slate-900">
+            {s.firstResponseTimeMs ? `${s.firstResponseTimeMs}ms` : 'N/A'}
+          </div>
+          <div className="text-[11px] text-slate-500">
+            Avg Resolution: {s.avgResolutionMinutes ? `${s.avgResolutionMinutes} min` : 'N/A'}
+          </div>
+        </div>
+        <div className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm">
+          <div className="text-slate-500 font-semibold uppercase text-[10px]">Groq Token Consumption</div>
+          <div className="mt-1 text-xl font-bold text-slate-900">
+            {(s.tokenUsage?.totalTokens ?? 0).toLocaleString()}
+          </div>
+          <div className="text-[11px] text-slate-500">
+            {s.tokenUsage?.requests ?? 0} metered completions
+          </div>
+        </div>
       </div>
 
       {/* Top Metrics */}
@@ -153,6 +336,12 @@ export default function AnalyticsPage({ analytics }) {
                 <div className="mt-1 text-lg font-bold text-emerald-950">
                   {s.resolvedIssues ?? 0} / {s.unresolvedIssues ?? 0}
                 </div>
+                <div className="mt-0.5 text-[11px] font-medium text-emerald-700">
+                  Resolution Rate:{' '}
+                  {s.issueResolutionRate !== null && s.issueResolutionRate !== undefined
+                    ? `${s.issueResolutionRate}%`
+                    : 'N/A'}
+                </div>
               </div>
 
               <div className="rounded-xl border border-violet-200 bg-violet-50/70 p-3.5">
@@ -172,12 +361,12 @@ export default function AnalyticsPage({ analytics }) {
                   Memory:{' '}
                   {s.memorySuccessRate !== null && s.memorySuccessRate !== undefined
                     ? `${s.memorySuccessRate}%`
-                    : '—'}
+                    : 'N/A'}
                   <br />
                   Groq:{' '}
                   {s.groqSuccessRate !== null && s.groqSuccessRate !== undefined
                     ? `${s.groqSuccessRate}%`
-                    : '—'}
+                    : 'N/A'}
                 </div>
               </div>
             </div>
@@ -243,6 +432,8 @@ export default function AnalyticsPage({ analytics }) {
           </table>
         </div>
       </div>
+      </div>
+      )}
     </div>
   );
 }

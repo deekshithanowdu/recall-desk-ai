@@ -8,19 +8,30 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Copy,
   Database,
   Download,
+  ExternalLink,
   Hash,
   Lightbulb,
   Mail,
   MessageSquarePlus,
+  Mic,
+  MicOff,
   Package,
   Phone,
+  RotateCcw,
   Search,
   Send,
+  ShieldAlert,
+  ShieldCheck,
   Sparkles,
+  ThumbsDown,
+  ThumbsUp,
+  Upload,
   UserCheck,
   Users,
+  Volume2,
 } from 'lucide-react';
 import { api } from '../services/api';
 import { CustomerAvatar, formatTimestamp } from '../components/StatusBadge';
@@ -107,13 +118,26 @@ export default function ChatPage({
   const [customerMemoryEvents, setCustomerMemoryEvents] = useState([]);
 
   const [input, setInput] = useState('');
+  const [pendingUserMessage, setPendingUserMessage] = useState(null);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const [useMemory, setUseMemory] = useState(true);
   const [model, setModel] = useState('openai/gpt-oss-120b');
+  const [channel, setChannel] = useState('web_chat');
+  const [channelStatuses, setChannelStatuses] = useState([]);
+  const [formattedDraft, setFormattedDraft] = useState(null);
+  const [formattingChannel, setFormattingChannel] = useState(false);
+  const [channelActionNote, setChannelActionNote] = useState('');
+  const [copiedReply, setCopiedReply] = useState(false);
+  const [listeningVoice, setListeningVoice] = useState(false);
+  const [transcribingVoice, setTranscribingVoice] = useState(false);
+  const [voiceNote, setVoiceNote] = useState('');
   const [expandedMemoryMsgId, setExpandedMemoryMsgId] = useState(null);
+  const [expandedEvalMsgId, setExpandedEvalMsgId] = useState(null);
   const [showScenarios, setShowScenarios] = useState(false);
   const bottomRef = useRef(null);
+  const recognitionRef = useRef(null);
+  const mediaRecorderRef = useRef(null);
 
   const customerMap = useMemo(
     () => Object.fromEntries(customers.map((c) => [c.id, c])),
@@ -131,9 +155,13 @@ export default function ChatPage({
     loadAllConversations().then((list) => {
       if (!activeConversationId && list.length > 0) {
         const matchForCustomer = list.find((c) => c.customerId === selectedCustomerId);
-        const initial = matchForCustomer || list[0];
-        onSelectCustomerId(initial.customerId);
-        onSelectConversationId(initial.id);
+        if (matchForCustomer) {
+          onSelectCustomerId(matchForCustomer.customerId);
+          onSelectConversationId(matchForCustomer.id);
+        } else if (!selectedCustomerId) {
+          onSelectCustomerId(list[0].customerId);
+          onSelectConversationId(list[0].id);
+        }
       }
     });
   }, []);
@@ -154,11 +182,24 @@ export default function ChatPage({
       .getCustomer(selectedCustomer.id)
       .then((res) => setCustomerMemoryEvents(res.memoryEvents || []))
       .catch(() => setCustomerMemoryEvents([]));
-  }, [selectedCustomer?.id, allConversations.length]);
+  }, [selectedCustomer?.id, allConversations.length, activeConversation?.messages?.length]);
+
+  useEffect(() => {
+    api
+      .getChannelsStatus()
+      .then((res) => setChannelStatuses(res.channels || []))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    setChannel(activeConversation?.channel || 'web_chat');
+    setFormattedDraft(activeConversation?.formattedChannelDraft || null);
+    setChannelActionNote('');
+  }, [activeConversation?.id, activeConversation?.channel]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [activeConversation?.messages?.length, sending]);
+  }, [activeConversation?.messages?.length, sending, pendingUserMessage]);
 
   // Queue counts
   const counts = useMemo(() => {
@@ -168,7 +209,9 @@ export default function ChatPage({
     const assignedAi = allConversations.filter(
       (c) => (c.assignedTo || 'AI Agent') === 'AI Agent'
     ).length;
-    const open = allConversations.filter((c) => c.status === 'open').length;
+    const open = allConversations.filter(
+      (c) => c.status === 'open' || c.status === 'pending'
+    ).length;
     const resolved = allConversations.filter((c) => c.status === 'resolved').length;
     return {
       all: allConversations.length,
@@ -254,15 +297,32 @@ export default function ChatPage({
 
     setSending(true);
     setError('');
+    const previousInput = input;
+    if (!textOverride) {
+      setInput('');
+    }
+    if (composerTab === 'reply' || textOverride) {
+      setPendingUserMessage({
+        id: `pending-${Date.now()}`,
+        content: trimmed,
+        timestamp: new Date().toISOString(),
+      });
+    }
     try {
       if (composerTab === 'notes' && !textOverride) {
+        if (activeConversation?.id) {
+          await api.addConversationNote(activeConversation.id, {
+            author: 'Support Agent',
+            content: trimmed,
+          });
+        }
         await api.retainNote(
           selectedCustomer.id,
           trimmed,
           `Internal agent note from Inbox (${activeConversation?.id || 'general'})`,
           'General'
         );
-        setInput('');
+        await loadAllConversations();
         const res = await api.getCustomer(selectedCustomer.id);
         setCustomerMemoryEvents(res.memoryEvents || []);
         await onDataUpdated();
@@ -280,20 +340,22 @@ export default function ChatPage({
         message: trimmed,
         model,
         useMemory,
+        channel,
       });
 
       if (resolveAfter && result.conversation?.id) {
         await api.updateConversation(result.conversation.id, { status: 'resolved' });
       }
 
-      setInput('');
       await loadAllConversations();
       onSelectCustomerId(selectedCustomer.id);
       onSelectConversationId(result.conversation.id);
       await onDataUpdated();
     } catch (err) {
+      if (!textOverride) setInput(previousInput);
       setError(err.message || 'Failed to send message.');
     } finally {
+      setPendingUserMessage(null);
       setSending(false);
     }
   };
@@ -310,10 +372,228 @@ export default function ChatPage({
     setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
+  const handleHandoffToggle = async () => {
+    if (!activeConversation) return;
+    const isHuman = Boolean(activeConversation.humanTakeover);
+    const { conversation } = await api.handoffConversation(activeConversation.id, {
+      assignedTo: isHuman ? 'AI Agent' : 'Tier 2 Specialist',
+      reason: isHuman
+        ? 'Resumed automated AI assistance with full Hindsight context'
+        : 'Human agent takeover preserving Hindsight memory context',
+    });
+    setAllConversations((prev) => prev.map((c) => (c.id === conversation.id ? conversation : c)));
+    await onDataUpdated();
+  };
+
+  const handleReopen = async () => {
+    if (!activeConversation) return;
+    const { conversation } = await api.reopenConversation(activeConversation.id);
+    setAllConversations((prev) => prev.map((c) => (c.id === conversation.id ? conversation : c)));
+    await onDataUpdated();
+  };
+
+  const handleMessageFeedback = async (msgId, rating) => {
+    if (!activeConversation) return;
+    await api.submitMessageFeedback(activeConversation.id, { messageId: msgId, rating });
+    await loadAllConversations();
+  };
+
+  const handleResolveApproval = async (approvalId, decision) => {
+    await api.resolveApproval(approvalId, { decision, actor: 'Support Admin' });
+    await loadAllConversations();
+    await onDataUpdated();
+  };
+
+  const handleChannelChange = async (nextChannel) => {
+    setChannel(nextChannel);
+    setCopiedReply(false);
+    setChannelActionNote('');
+    setFormattedDraft(null);
+    if (activeConversation) {
+      await handleUpdateConversation({ channel: nextChannel });
+    }
+  };
+
+  const handleFormatLatestForChannel = async (targetChannel = channel) => {
+    const sourceText = latestAssistantMessage?.content || input.trim();
+    if (!sourceText || !selectedCustomer) {
+      setChannelActionNote('Send or draft an AI reply first to format it for this channel.');
+      return;
+    }
+    setFormattingChannel(true);
+    setChannelActionNote('');
+    try {
+      const res = await api.formatChannelReply({
+        customerId: selectedCustomer.id,
+        conversationId: activeConversation?.id || null,
+        channel: targetChannel,
+        content: sourceText,
+        model,
+      });
+      setFormattedDraft({ channel: targetChannel, content: res.formattedContent, durationMs: res.durationMs });
+      await onDataUpdated();
+    } catch (err) {
+      setChannelActionNote(`Format failed: ${err.message}`);
+    } finally {
+      setFormattingChannel(false);
+    }
+  };
+
+  const handleDispatchChannel = async () => {
+    const textToSend = formattedDraft?.content || latestAssistantMessage?.content || input.trim();
+    if (!textToSend || !selectedCustomer) return;
+    const res = await api.dispatchChannelMessage({
+      customerId: selectedCustomer.id,
+      conversationId: activeConversation?.id || null,
+      channel,
+      recipient: selectedCustomer.email || selectedCustomer.phone || selectedCustomer.name,
+      content: textToSend,
+    });
+    setChannelActionNote(
+      res.liveIntegration
+        ? `Sent live via ${channel} integration.`
+        : `Logged ${channel} handoff & copied draft ready to send.`
+    );
+    await onDataUpdated();
+  };
+
+  const handleCopyDraft = async () => {
+    const content = formattedDraft?.content || latestAssistantMessage?.content || input.trim();
+    if (!content || !navigator.clipboard) return;
+    await navigator.clipboard.writeText(content);
+    setCopiedReply(true);
+    setTimeout(() => setCopiedReply(false), 2000);
+  };
+
+  const openWhatsAppClient = () => {
+    const text = encodeURIComponent(
+      formattedDraft?.content || latestAssistantMessage?.content || input.trim() || ''
+    );
+    const digits = (selectedCustomer?.phone || '').replace(/[^0-9]/g, '');
+    const url = digits ? `https://wa.me/${digits}?text=${text}` : `https://wa.me/?text=${text}`;
+    window.open(url, '_blank', 'noopener,noreferrer');
+    handleDispatchChannel();
+  };
+
+  const openEmailClient = () => {
+    const text = formattedDraft?.content || latestAssistantMessage?.content || input.trim() || '';
+    const subject = encodeURIComponent(
+      `RecallDesk Support Update · ${selectedCustomer?.orderReference || selectedCustomer?.id || ''}`
+    );
+    const body = encodeURIComponent(text);
+    const to = encodeURIComponent(selectedCustomer?.email || '');
+    window.open(`mailto:${to}?subject=${subject}&body=${body}`, '_blank');
+    handleDispatchChannel();
+  };
+
+  const transcribeAudioBlob = async (blob, filename = 'recording.webm') => {
+    setTranscribingVoice(true);
+    setVoiceNote('Transcribing voice audio with Groq Whisper...');
+    try {
+      const reader = new FileReader();
+      const base64 = await new Promise((resolve, reject) => {
+        reader.onloadend = () => resolve(String(reader.result || ''));
+        reader.onerror = reject;
+        reader.readAsDataURL(blob);
+      });
+      const res = await api.transcribeVoice({
+        audioBase64: base64,
+        filename,
+        mimeType: blob.type || 'audio/webm',
+      });
+      if (res.text) {
+        setInput((prev) => (prev ? `${prev} ${res.text}` : res.text));
+        setVoiceNote(`Transcribed via ${res.model} (${res.durationMs}ms).`);
+      } else {
+        setVoiceNote('No speech was detected in the audio recording.');
+      }
+    } catch (err) {
+      setVoiceNote(`Audio transcription failed: ${err.message}`);
+    } finally {
+      setTranscribingVoice(false);
+    }
+  };
+
+  const startMediaRecorderFallback = async () => {
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setVoiceNote('Microphone blocked or unsupported in this window — use Upload Audio.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const chunks = [];
+      const recorder = new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+      setListeningVoice(true);
+      setVoiceNote('Recording audio... click Stop Recording when finished.');
+
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) chunks.push(e.data);
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        setListeningVoice(false);
+        mediaRecorderRef.current = null;
+        if (chunks.length > 0) {
+          await transcribeAudioBlob(
+            new Blob(chunks, { type: recorder.mimeType || 'audio/webm' }),
+            'mic-recording.webm'
+          );
+        }
+      };
+      recorder.start();
+    } catch (err) {
+      setListeningVoice(false);
+      const name = err?.name || '';
+      setVoiceNote(
+        name === 'NotAllowedError' || name === 'PermissionDeniedError'
+          ? 'Microphone permission denied in browser — allow Microphone for localhost:5173 or click Upload Audio.'
+          : name === 'NotFoundError' || name === 'DevicesNotFoundError'
+          ? 'No microphone device found — click Upload Audio (.mp3/.wav/.webm) to transcribe.'
+          : `Microphone error (${name || err?.message}). Use Upload Audio.`
+      );
+    }
+  };
+
+  const handleVoiceInput = async () => {
+    if (listeningVoice) {
+      recognitionRef.current?.stop();
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      }
+      setListeningVoice(false);
+      return;
+    }
+    setVoiceNote('');
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      await startMediaRecorderFallback();
+      return;
+    }
+    await startMediaRecorderFallback();
+  };
+
+  const handleAudioFileUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    await transcribeAudioBlob(file, file.name);
+    e.target.value = '';
+  };
+
+  const handleSpeakReply = (text) => {
+    if (!window.speechSynthesis || !text) {
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.rate = 1.0;
+    window.speechSynthesis.speak(utterance);
+  };
+
   return (
     <div className="grid grid-cols-1 overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-[0_1px_4px_rgba(15,23,42,0.04)] lg:grid-cols-12 min-h-[680px] lg:h-[calc(100vh-140px)]">
       {/* LEFT PANE: Inbox Conversations List (SAAS First / Relay Model) */}
-      <div className="flex flex-col border-b border-slate-200/80 bg-white lg:col-span-3 lg:border-b-0 lg:border-r min-h-0">
+      <div className="flex flex-col border-b border-slate-200/80 bg-white lg:col-span-3 lg:border-b-0 lg:border-r min-h-0 overflow-hidden">
         {/* Top Inbox Header */}
         <div className="flex items-center justify-between gap-2 px-4 pt-4 pb-3">
           <h2 className="text-lg font-bold tracking-tight text-slate-900">Inbox</h2>
@@ -321,9 +601,16 @@ export default function ChatPage({
             <select
               value={selectedCustomer?.id || ''}
               onChange={(e) => {
-                onSelectCustomerId(e.target.value);
-                const match = allConversations.find((c) => c.customerId === e.target.value);
-                onSelectConversationId(match ? match.id : null);
+                const nextId = e.target.value;
+                onSelectCustomerId(nextId);
+                const match = allConversations.find((c) => c.customerId === nextId);
+                if (match) {
+                  setStatusTab('all');
+                  setQueueFilter('all');
+                  onSelectConversationId(match.id);
+                } else {
+                  onSelectConversationId(null);
+                }
               }}
               className="max-w-[110px] truncate rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-medium text-slate-700"
               title="Switch active customer"
@@ -462,7 +749,7 @@ export default function ChatPage({
       </div>
 
       {/* CENTER PANE: Message Stream & Rich Composer */}
-      <div className="flex flex-col bg-[#FAFAFC] lg:col-span-6 min-h-0">
+      <div className="flex flex-col bg-[#FAFAFC] lg:col-span-6 min-h-0 overflow-hidden">
         {/* Top Action Bar */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 bg-white px-5 py-3">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -477,6 +764,16 @@ export default function ChatPage({
                 {activeConversation?.issueCategory && (
                   <span className="rounded-md bg-[#EEF0FF] px-2 py-0.5 text-[10px] font-semibold text-[#4F46E5]">
                     {activeConversation.issueCategory}
+                  </span>
+                )}
+                {activeConversation?.intent && (
+                  <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                    Intent: {activeConversation.intent}
+                  </span>
+                )}
+                {activeConversation?.escalationRecommended && (
+                  <span className="rounded-md bg-rose-100 border border-rose-300 px-2 py-0.5 text-[10px] font-bold text-rose-800">
+                    Escalation Recommended
                   </span>
                 )}
                 {activeConversation?.frustrationDetected && (
@@ -531,19 +828,39 @@ export default function ChatPage({
                 </select>
 
                 <button
-                  onClick={() =>
-                    handleUpdateConversation({
-                      status: activeConversation.status === 'resolved' ? 'open' : 'resolved',
-                    })
-                  }
+                  onClick={handleHandoffToggle}
                   className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${
-                    STATUS_BADGE[activeConversation.status] || STATUS_BADGE.open
+                    activeConversation.humanTakeover
+                      ? 'border-amber-300 bg-amber-50 text-amber-900'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                   }`}
-                  title="Toggle resolved status"
+                  title="Hand off between AI and human agent without losing Hindsight memory"
                 >
-                  <Check className="h-3.5 w-3.5" />
-                  {activeConversation.status === 'resolved' ? 'Resolved' : 'Resolve'}
+                  <UserCheck className="h-3.5 w-3.5" />
+                  {activeConversation.humanTakeover ? 'Resume AI' : 'Human Takeover'}
                 </button>
+
+                {activeConversation.status === 'resolved' ? (
+                  <button
+                    onClick={handleReopen}
+                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-[#EEF0FF] px-2 py-1 text-[11px] font-semibold text-[#4F46E5] hover:bg-indigo-100"
+                    title="Reopen resolved ticket"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Reopen
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => handleUpdateConversation({ status: 'resolved' })}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${
+                      STATUS_BADGE[activeConversation.status] || STATUS_BADGE.open
+                    }`}
+                    title="Mark resolved"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    Resolve
+                  </button>
+                )}
 
                 <button
                   onClick={() =>
@@ -568,7 +885,7 @@ export default function ChatPage({
               className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 font-medium text-slate-700 focus:outline-none"
             >
               <option value="openai/gpt-oss-120b">Standard AI Mode</option>
-              <option value="qwen/qwen3-32b">Deep Reasoning Mode</option>
+              <option value="qwen/qwen3.8-27b">Deep Reasoning Mode</option>
             </select>
             <button
               onClick={() => setUseMemory((v) => !v)}
@@ -581,6 +898,19 @@ export default function ChatPage({
               <BrainCircuit className="h-3 w-3" />
               Hindsight {useMemory ? 'ON' : 'OFF'}
             </button>
+            <select
+              value={channel}
+              onChange={(e) => handleChannelChange(e.target.value)}
+              className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 font-medium text-slate-700 focus:outline-none"
+              title="Select active channel & formatting actions"
+            >
+              <option value="web_chat">Live Web Chat</option>
+              <option value="voice">Voice AI (Mic & Audio)</option>
+              <option value="email">Email</option>
+              <option value="whatsapp">WhatsApp</option>
+              <option value="instagram">Instagram DM</option>
+              <option value="messenger">Messenger</option>
+            </select>
           </div>
 
           {selectedCustomer?.id === 'CUST001' && (
@@ -589,10 +919,142 @@ export default function ChatPage({
               className="inline-flex items-center gap-1 font-semibold text-[#635BFF] hover:underline"
             >
               <Sparkles className="h-3 w-3" />
-              {showScenarios ? 'Hide Demo Prompts' : 'Sarah Demo Prompts'}
+              {showScenarios ? 'Hide Demo Prompts' : 'Deekshitha Demo Prompts'}
             </button>
           )}
         </div>
+
+        {channel !== 'web_chat' && (
+          <div className="border-b border-indigo-100 bg-[#F8F9FF] px-5 py-2.5 text-[11px] space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-slate-700">
+                <span className="rounded-full bg-[#EEF0FF] px-2.5 py-0.5 font-bold uppercase text-[#4F46E5]">
+                  {channel.replace('_', ' ')}
+                </span>
+                <span>
+                  {channel === 'voice'
+                    ? 'Record voice or upload an audio file to transcribe via Groq Whisper.'
+                    : channelStatuses.find((c) => c.id === channel)?.connected
+                    ? 'Live channel connected.'
+                    : 'Format AI replies for this channel, copy, or launch client handoff.'}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {channel === 'voice' ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleVoiceInput}
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 font-semibold ${
+                        listeningVoice
+                          ? 'border-rose-300 bg-rose-50 text-rose-700'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {listeningVoice ? <MicOff className="h-3 w-3" /> : <Mic className="h-3 w-3" />}
+                      {listeningVoice ? 'Stop Mic' : 'Record Mic'}
+                    </button>
+                    <label className="cursor-pointer inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 font-semibold text-[#4F46E5] hover:bg-indigo-50">
+                      <Upload className="h-3 w-3" />
+                      {transcribingVoice ? 'Transcribing...' : 'Upload Audio'}
+                      <input
+                        type="file"
+                        accept="audio/*,.mp3,.wav,.webm,.m4a"
+                        onChange={handleAudioFileUpload}
+                        className="hidden"
+                      />
+                    </label>
+                    {latestAssistantMessage?.content && (
+                      <button
+                        type="button"
+                        onClick={() => handleSpeakReply(latestAssistantMessage.content)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        <Volume2 className="h-3 w-3" />
+                        Speak Reply
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      disabled={formattingChannel}
+                      onClick={() => handleFormatLatestForChannel(channel)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#635BFF] px-2.5 py-1 font-semibold text-white hover:bg-[#5249F5] disabled:opacity-50"
+                    >
+                      <Sparkles className="h-3 w-3" />
+                      {formattingChannel ? 'Formatting...' : `Format Reply`}
+                    </button>
+                    {channel === 'whatsapp' && (
+                      <button
+                        type="button"
+                        onClick={openWhatsAppClient}
+                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-700 hover:bg-emerald-100"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        Open WhatsApp
+                      </button>
+                    )}
+                    {channel === 'email' && (
+                      <button
+                        type="button"
+                        onClick={openEmailClient}
+                        className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 font-semibold text-[#4F46E5] hover:bg-indigo-50"
+                      >
+                        <Mail className="h-3 w-3" />
+                        Open Email App
+                      </button>
+                    )}
+                    {(channel === 'instagram' || channel === 'messenger') && (
+                      <button
+                        type="button"
+                        onClick={handleDispatchChannel}
+                        className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 font-semibold text-[#4F46E5] hover:bg-indigo-50"
+                      >
+                        <Send className="h-3 w-3" />
+                        Log DM Dispatch
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleCopyDraft}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      <Copy className="h-3 w-3" />
+                      {copiedReply ? 'Copied!' : 'Copy'}
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {voiceNote && channel === 'voice' && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-amber-900">
+                <span>{voiceNote}</span>
+                <button onClick={() => setVoiceNote('')} className="font-bold hover:underline">
+                  Dismiss
+                </button>
+              </div>
+            )}
+
+            {channelActionNote && (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-emerald-800">
+                {channelActionNote}
+              </div>
+            )}
+
+            {formattedDraft?.channel === channel && formattedDraft?.content && (
+              <div className="rounded-xl border border-indigo-200 bg-white p-3 text-xs text-slate-800 whitespace-pre-wrap leading-relaxed">
+                <div className="text-[10px] font-bold uppercase text-[#4F46E5] mb-1">
+                  Formatted {channel.toUpperCase()} Draft Ready
+                </div>
+                {formattedDraft.content}
+              </div>
+            )}
+          </div>
+        )}
 
         {showScenarios && selectedCustomer?.id === 'CUST001' && (
           <div className="border-b border-indigo-100 bg-[#F5F6FF] px-5 py-2 flex flex-wrap gap-1.5">
@@ -732,9 +1194,94 @@ export default function ChatPage({
                           {msg.kbUsed[0].id}
                         </span>
                       )}
+
+                      {msg.qualityEvaluation && (
+                        <button
+                          onClick={() =>
+                            setExpandedEvalMsgId(expandedEvalMsgId === msg.id ? null : msg.id)
+                          }
+                          className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-white px-2.5 py-0.5 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-50"
+                          title={msg.qualityEvaluation.disclaimer}
+                        >
+                          <ShieldCheck className="h-3 w-3" />
+                          Eval {msg.qualityEvaluation.overallScore}/100
+                        </button>
+                      )}
+
+                      <button
+                        onClick={() => handleSpeakReply(msg.content)}
+                        className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[10px] text-slate-600 hover:bg-slate-50"
+                        title="Read AI reply aloud (Text-to-Speech)"
+                      >
+                        <Volume2 className="h-3 w-3" />
+                      </button>
+
+                      <button
+                        onClick={() => handleMessageFeedback(msg.id, 'helpful')}
+                        className={`rounded-full border px-1.5 py-0.5 text-[10px] ${
+                          msg.humanFeedback?.rating === 'helpful'
+                            ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                            : 'border-slate-200 bg-white text-slate-400 hover:text-emerald-600'
+                        }`}
+                        title="Mark AI reply helpful"
+                      >
+                        <ThumbsUp className="h-3 w-3" />
+                      </button>
+                      <button
+                        onClick={() => handleMessageFeedback(msg.id, 'needs_review')}
+                        className={`rounded-full border px-1.5 py-0.5 text-[10px] ${
+                          msg.humanFeedback?.rating === 'needs_review'
+                            ? 'border-rose-300 bg-rose-50 text-rose-700'
+                            : 'border-slate-200 bg-white text-slate-400 hover:text-rose-600'
+                        }`}
+                        title="Flag AI reply for human review"
+                      >
+                        <ThumbsDown className="h-3 w-3" />
+                      </button>
                     </>
                   )}
                 </div>
+
+                {expandedEvalMsgId === msg.id && msg.qualityEvaluation && (
+                  <div className="mr-10 w-full max-w-[82%] rounded-xl border border-indigo-200 bg-[#FAFBFF] p-3 text-xs text-slate-700 shadow-sm space-y-1.5">
+                    <div className="flex items-center justify-between font-semibold text-[#4F46E5]">
+                      <span>AI Quality Evaluator ({msg.qualityEvaluation.overallScore}/100)</span>
+                      <span className="text-[10px] font-normal text-slate-500">
+                        {msg.qualityEvaluation.disclaimer}
+                      </span>
+                    </div>
+                    <p>{msg.qualityEvaluation.explanation}</p>
+                    <div className="text-[11px] text-slate-500">
+                      Memory Use: {msg.qualityEvaluation.memoryUtilizationScore}/100 · Risk:{' '}
+                      {msg.qualityEvaluation.hallucinationRisk} · Preferences:{' '}
+                      {msg.qualityEvaluation.preferenceConsistency}
+                    </div>
+                  </div>
+                )}
+
+                {msg.pendingApproval && msg.pendingApproval.status === 'pending' && (
+                  <div className="mr-10 w-full max-w-[82%] rounded-xl border border-amber-300 bg-amber-50/80 p-3 text-xs space-y-2">
+                    <div className="flex items-center gap-1.5 font-bold text-amber-950">
+                      <ShieldAlert className="h-4 w-4 text-amber-700" />
+                      Human Approval Required: {msg.pendingApproval.title}
+                    </div>
+                    <p className="text-amber-900">{msg.pendingApproval.description}</p>
+                    <div className="flex gap-2">
+                      <button
+                        onClick={() => handleResolveApproval(msg.pendingApproval.id, 'approved')}
+                        className="rounded-lg bg-emerald-600 px-3 py-1 font-semibold text-white hover:bg-emerald-700"
+                      >
+                        Approve Action
+                      </button>
+                      <button
+                        onClick={() => handleResolveApproval(msg.pendingApproval.id, 'rejected')}
+                        className="rounded-lg border border-rose-300 bg-white px-3 py-1 font-semibold text-rose-700 hover:bg-rose-50"
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {expanded && recalledCount > 0 && (
                   <div className="mr-10 w-full max-w-[82%] rounded-xl border border-indigo-200 bg-white p-3 text-xs text-slate-700 shadow-sm space-y-1.5">
@@ -754,6 +1301,25 @@ export default function ChatPage({
               </div>
             );
           })}
+
+          {pendingUserMessage && (
+            <div className="flex items-end gap-2.5">
+              <CustomerAvatar
+                name={selectedCustomer?.name || 'Customer'}
+                id={selectedCustomer?.id || ''}
+                size="sm"
+              />
+              <div className="max-w-[78%] space-y-1">
+                <div className="rounded-2xl rounded-bl-sm border border-slate-200/80 bg-[#FEF9E7] px-4 py-3 text-sm text-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+                  <div className="text-[10px] font-bold text-amber-900 mb-1">
+                    {selectedCustomer?.name}
+                  </div>
+                  <div className="leading-relaxed whitespace-pre-wrap">{pendingUserMessage.content}</div>
+                </div>
+                <div className="px-1 text-[10px] text-slate-400">Sending...</div>
+              </div>
+            </div>
+          )}
 
           {sending && (
             <div className="flex items-end justify-end gap-2.5">
@@ -867,6 +1433,19 @@ export default function ChatPage({
               className="w-full resize-none bg-transparent text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none"
             />
 
+            {voiceNote && channel !== 'voice' && (
+              <div className="mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] text-amber-900">
+                <span>{voiceNote}</span>
+                <button
+                  type="button"
+                  onClick={() => setVoiceNote('')}
+                  className="font-bold hover:underline shrink-0"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
             <div className="mt-2 flex items-center justify-between gap-2 pt-1">
               <div className="flex items-center gap-1.5">
                 {selectedCustomer?.id === 'CUST001' && (
@@ -879,6 +1458,30 @@ export default function ChatPage({
                     <Sparkles className="h-3.5 w-3.5" />
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={handleVoiceInput}
+                  className={`flex h-8 w-8 items-center justify-center rounded-lg border transition ${
+                    listeningVoice
+                      ? 'border-rose-300 bg-rose-50 text-rose-600 animate-pulse'
+                      : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                  }`}
+                  title="Record Voice Input (Groq Whisper)"
+                >
+                  {listeningVoice ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
+                </button>
+                <label
+                  className="cursor-pointer flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+                  title="Upload Audio File (.mp3, .wav, .webm, .m4a)"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  <input
+                    type="file"
+                    accept="audio/*,.mp3,.wav,.webm,.m4a"
+                    onChange={handleAudioFileUpload}
+                    className="hidden"
+                  />
+                </label>
               </div>
 
               <div className="flex items-center gap-2">
@@ -1006,6 +1609,55 @@ export default function ChatPage({
                     <p className="text-slate-600 leading-relaxed">
                       {activeConversation?.summary || 'No summary generated yet for this thread.'}
                     </p>
+                    {activeConversation?.duplicateTicketId && (
+                      <button
+                        type="button"
+                        onClick={() => onSelectConversationId(activeConversation.duplicateTicketId)}
+                        className="w-full rounded-xl border border-amber-200 bg-amber-50/70 p-2 text-left text-[11px] font-semibold text-amber-900 hover:bg-amber-100 transition"
+                      >
+                        Related Duplicate Thread: {activeConversation.duplicateTicketId} →
+                      </button>
+                    )}
+                    {(activeConversation?.escalationRecommended ||
+                      latestAssistantMessage?.escalationRecommended) && (
+                      <div className="rounded-xl border border-rose-200 bg-rose-50/80 p-2.5 text-rose-900">
+                        <div className="font-semibold text-rose-800 mb-0.5">
+                          Escalation Recommended
+                        </div>
+                        {activeConversation?.escalationReason ||
+                          latestAssistantMessage?.escalationReason ||
+                          'Customer frustration or recurring unresolved issue detected — consider Tier 2 handoff.'}
+                      </div>
+                    )}
+                    {activeConversation?.actionPlan?.length > 0 && (
+                      <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 space-y-1">
+                        <div className="flex items-center justify-between font-semibold text-slate-800">
+                          <span>Agent Action Plan</span>
+                          {activeConversation.confidenceScore && (
+                            <span className="text-[10px] text-[#4F46E5]">
+                              Confidence {activeConversation.confidenceScore}%
+                            </span>
+                          )}
+                        </div>
+                        <ul className="list-disc list-inside text-[11px] text-slate-600 space-y-0.5">
+                          {activeConversation.actionPlan.map((step, i) => (
+                            <li key={i}>{step}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {activeConversation?.internalNotes?.length > 0 && (
+                      <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-2.5 space-y-1">
+                        <div className="font-semibold text-amber-900">
+                          Internal Agent Notes ({activeConversation.internalNotes.length})
+                        </div>
+                        {activeConversation.internalNotes.slice(0, 3).map((n) => (
+                          <div key={n.id} className="text-[11px] text-amber-950">
+                            • {n.content}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     {latestAssistantMessage?.followUpRecommendation && (
                       <div className="rounded-xl border border-indigo-100 bg-[#F5F6FF] p-2.5 text-indigo-950">
                         <div className="flex items-center gap-1 font-semibold text-[#4F46E5] mb-0.5">

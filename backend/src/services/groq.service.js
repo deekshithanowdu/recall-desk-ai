@@ -1,5 +1,6 @@
-import Groq from 'groq-sdk';
+import Groq, { toFile } from 'groq-sdk';
 import { env } from '../config/env.js';
+import { recordTokenUsage } from '../data/store.js';
 
 export function redactSecrets(text) {
   if (!text) return '';
@@ -63,38 +64,121 @@ export async function checkGroqHealth(force = false) {
   }
 }
 
+const MODEL_ALIASES = {
+  'qwen/qwen3-32b': 'qwen/qwen3.8-27b',
+};
+
+function resolveSupportedModel(requestedModel) {
+  if (!requestedModel) return env.groqModel;
+  return MODEL_ALIASES[requestedModel] || requestedModel;
+}
+
 export async function generateSupportReply({ messages, model = env.groqModel, maxTokens = 700 }) {
   const startedAt = Date.now();
   const client = getGroqClient();
+  const primaryModel = resolveSupportedModel(model);
 
-  try {
+  const runCompletion = async (targetModel) => {
     const completion = await client.chat.completions.create({
-      model,
+      model: targetModel,
       messages,
       temperature: 0.35,
-      max_completion_tokens: maxTokens,
+      max_completion_tokens: targetModel.includes('qwen') ? Math.max(maxTokens, 1400) : maxTokens,
     });
-
     const rawContent = completion.choices?.[0]?.message?.content || '';
     const content = cleanModelOutput(rawContent);
+    return {
+      content,
+      model: completion.model || targetModel,
+      usage: completion.usage || null,
+    };
+  };
+
+  try {
+    let result;
+    try {
+      result = await runCompletion(primaryModel);
+    } catch (primaryError) {
+      const errText = String(primaryError?.message || '');
+      const isModelUnavailable =
+        primaryError?.status === 404 ||
+        errText.includes('model_not_found') ||
+        errText.includes('does not exist');
+      if (isModelUnavailable && primaryModel !== env.groqModel) {
+        result = await runCompletion(env.groqModel);
+      } else {
+        throw primaryError;
+      }
+    }
 
     cachedGroqHealth = {
       connected: true,
-      model: completion.model || model,
+      model: result.model,
       error: null,
       latencyMs: Date.now() - startedAt,
     };
     lastGroqCheckAt = Date.now();
+    recordTokenUsage(result.model, result.usage);
 
     return {
-      content,
-      model: completion.model || model,
-      usage: completion.usage || null,
+      content: result.content,
+      model: result.model,
+      usage: result.usage,
       durationMs: Date.now() - startedAt,
     };
   } catch (error) {
     throw new Error(redactSecrets(error?.message || 'Groq generation failed'));
   }
+}
+
+export async function runStructuredJsonCompletion({
+  messages,
+  model = env.groqModel,
+  maxTokens = 650,
+  temperature = 0.2,
+}) {
+  if (!env.groqApiKey || env.groqApiKey === 'your_groq_api_key_here') {
+    return null;
+  }
+  const client = getGroqClient();
+  const targetModel = resolveSupportedModel(model);
+  const completion = await client.chat.completions.create({
+    model: targetModel,
+    messages,
+    temperature,
+    max_completion_tokens: targetModel.includes('qwen') ? Math.max(maxTokens, 1200) : maxTokens,
+    response_format: { type: 'json_object' },
+  });
+  recordTokenUsage(completion.model || targetModel, completion.usage || null);
+  const raw = cleanModelOutput(completion.choices?.[0]?.message?.content || '{}');
+  return JSON.parse(raw);
+}
+
+export async function transcribeVoiceAudio({
+  base64Audio,
+  filename = 'voice-input.webm',
+  mimeType = 'audio/webm',
+}) {
+  const startedAt = Date.now();
+  const client = getGroqClient();
+  const cleanBase64 = String(base64Audio || '').replace(/^data:[^;]+;base64,/, '');
+  const buffer = Buffer.from(cleanBase64, 'base64');
+  if (!buffer.length) {
+    throw new Error('Empty audio payload received.');
+  }
+
+  const file = await toFile(buffer, filename, { type: mimeType });
+  const transcription = await client.audio.transcriptions.create({
+    file,
+    model: 'whisper-large-v3-turbo',
+    response_format: 'json',
+  });
+
+  return {
+    text: String(transcription?.text || '').trim(),
+    model: 'whisper-large-v3-turbo',
+    durationMs: Date.now() - startedAt,
+  };
 }
 
 /**
@@ -115,9 +199,12 @@ export async function extractCustomerInsights({ customer, userMessage, assistant
   "shouldRetain": boolean,
   "memoryCategory": "Preference" | "Complaint" | "Order" | "Resolution" | "General",
   "issueCategory": "Delivery" | "Payment" | "Refund" | "Product Quality" | "General Support",
+  "intent": "Order Tracking" | "Delivery Delay" | "Preference Update" | "Memory Inquiry" | "Billing / Refund" | "Technical Support" | "General Inquiry",
   "sentiment": "Positive" | "Neutral" | "Negative",
   "frustrationDetected": boolean,
   "frustrationLevel": "Low" | "Moderate" | "High",
+  "escalationRecommended": boolean,
+  "escalationReason": string | null,
   "priority": "Low" | "Medium" | "High" | "Urgent",
   "channel": "Email" | "SMS" | "Phone" | "Chat" | null,
   "notificationFrequency": "Fewer notifications" | "Normal" | "Frequent updates" | null,
@@ -143,13 +230,13 @@ Customer Message: ${userMessage}
 Agent Reply: ${assistantReply}`;
 
     const res = await client.chat.completions.create({
-      model: env.groqModel,
+      model: 'openai/gpt-oss-20b',
       messages: [
         { role: 'system', content: 'You extract structured CRM/memory telemetry as strict JSON.' },
         { role: 'user', content: prompt },
       ],
       temperature: 0.1,
-      max_completion_tokens: 420,
+      max_completion_tokens: 380,
     });
 
     const cleaned = cleanModelOutput(res.choices?.[0]?.message?.content || '');
@@ -161,12 +248,18 @@ Agent Reply: ${assistantReply}`;
       shouldRetain: parsed.shouldRetain !== undefined ? Boolean(parsed.shouldRetain) : fallback.shouldRetain,
       memoryCategory: parsed.memoryCategory || fallback.memoryCategory,
       issueCategory: parsed.issueCategory || fallback.issueCategory,
+      intent: parsed.intent || fallback.intent,
       sentiment: parsed.sentiment || fallback.sentiment,
       frustrationDetected:
         parsed.frustrationDetected !== undefined
           ? Boolean(parsed.frustrationDetected)
           : fallback.frustrationDetected,
       frustrationLevel: parsed.frustrationLevel || fallback.frustrationLevel,
+      escalationRecommended:
+        parsed.escalationRecommended !== undefined
+          ? Boolean(parsed.escalationRecommended)
+          : fallback.escalationRecommended,
+      escalationReason: parsed.escalationReason || fallback.escalationReason,
       priority: parsed.priority || fallback.priority,
       channel: parsed.channel || fallback.channel,
       notificationFrequency: parsed.notificationFrequency || fallback.notificationFrequency,
@@ -278,13 +371,29 @@ function extractInsightsHeuristic(message) {
       ? 'Moderate'
       : 'Low';
 
+  let intent = 'General Inquiry';
+  if (isRecallQuestion) intent = 'Memory Inquiry';
+  else if (channel || notificationFrequency || responseStyle) intent = 'Preference Update';
+  else if (lower.includes('delay') || lower.includes('not receive')) intent = 'Delivery Delay';
+  else if (lower.includes('refund') || lower.includes('invoice') || lower.includes('billing')) {
+    intent = 'Billing / Refund';
+  } else if (orderMatch) intent = 'Order Tracking';
+
+  const escalationRecommended = frustrationLevel === 'High';
+  const escalationReason = escalationRecommended
+    ? 'High customer frustration or repeated unresolved complaint detected.'
+    : null;
+
   return {
     shouldRetain: !isTrivialGreeting,
     memoryCategory,
     issueCategory,
+    intent,
     sentiment,
     frustrationDetected,
     frustrationLevel,
+    escalationRecommended,
+    escalationReason,
     priority: frustrationLevel === 'High' ? 'Urgent' : sentiment === 'Negative' ? 'High' : 'Medium',
     channel,
     notificationFrequency,

@@ -1,12 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
+  Bot,
   BrainCircuit,
   CheckCircle2,
   Clock,
   GitCompare,
   History,
   Play,
+  ShieldCheck,
   Sparkles,
   XCircle,
 } from 'lucide-react';
@@ -20,7 +22,78 @@ const PRESET_PROMPTS = [
   'Any update on my ticket? Keep it brief.',
 ];
 
+function QualityEvaluationPanel({ evalData }) {
+  if (!evalData) return null;
+  return (
+    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+          <ShieldCheck className="h-4 w-4 text-[#635BFF]" />
+          AI Quality Evaluator ({evalData.overallScore}/100)
+        </div>
+        <span className="rounded-full bg-[#EEF0FF] px-2.5 py-0.5 text-[10px] font-semibold text-[#4F46E5]">
+          {evalData.disclaimer || 'AI-generated assessment — not guaranteed factual accuracy'}
+        </span>
+      </div>
+
+      <div className="grid gap-2.5 sm:grid-cols-3 lg:grid-cols-6 text-xs">
+        {[
+          ['Relevance', evalData.relevanceScore],
+          ['Context Accuracy', evalData.contextAccuracyScore],
+          ['Memory Use', evalData.memoryUtilizationScore],
+          ['Personalization', evalData.personalizationScore],
+          ['Helpfulness', evalData.helpfulnessScore],
+        ].map(([label, val]) => (
+          <div key={label} className="rounded-xl border border-slate-100 bg-slate-50 p-2.5">
+            <div className="text-[10px] text-slate-500">{label}</div>
+            <div className="mt-0.5 text-sm font-bold text-slate-900">{val}/100</div>
+          </div>
+        ))}
+        <div className="rounded-xl border border-slate-100 bg-slate-50 p-2.5">
+          <div className="text-[10px] text-slate-500">Hallucination Risk</div>
+          <div
+            className={`mt-0.5 text-sm font-bold ${
+              evalData.hallucinationRisk === 'Low'
+                ? 'text-emerald-700'
+                : evalData.hallucinationRisk === 'High'
+                ? 'text-rose-700'
+                : 'text-amber-700'
+            }`}
+          >
+            {evalData.hallucinationRisk} · {evalData.preferenceConsistency}
+          </div>
+        </div>
+      </div>
+
+      <p className="text-xs text-slate-600">{evalData.explanation}</p>
+
+      {evalData.detectedProblems?.length > 0 && (
+        <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-3 text-xs text-rose-800">
+          <div className="font-bold mb-1">Detected Problems:</div>
+          <ul className="list-disc list-inside space-y-0.5">
+            {evalData.detectedProblems.map((p, i) => (
+              <li key={i}>{p}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {evalData.suggestedImprovements?.length > 0 && (
+        <div className="rounded-xl border border-indigo-100 bg-[#F5F6FF] p-3 text-xs text-indigo-900">
+          <div className="font-bold mb-1">Suggested Improvements:</div>
+          <ul className="list-disc list-inside space-y-0.5">
+            {evalData.suggestedImprovements.map((s, i) => (
+              <li key={i}>{s}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function ComparisonPage({ customers, onDataUpdated }) {
+  const [subTab, setSubTab] = useState('benchmark');
   const [customerId, setCustomerId] = useState(customers[0]?.id || 'CUST001');
   const [message, setMessage] = useState('My order is delayed again.');
   const [model, setModel] = useState('openai/gpt-oss-120b');
@@ -29,8 +102,21 @@ export default function ComparisonPage({ customers, onDataUpdated }) {
   const [result, setResult] = useState(null);
   const [history, setHistory] = useState([]);
 
+  const [scenarios, setScenarios] = useState([]);
+  const [simHistory, setSimHistory] = useState([]);
+  const [selectedScenarioId, setSelectedScenarioId] = useState('returning_customer');
+  const [simResult, setSimResult] = useState(null);
+  const [simLoading, setSimLoading] = useState(false);
+
   useEffect(() => {
     api.getBenchmarks().then((res) => setHistory(res.benchmarks || [])).catch(() => {});
+    api
+      .getSimulatorScenarios()
+      .then((res) => {
+        setScenarios(res.scenarios || []);
+        setSimHistory(res.history || []);
+      })
+      .catch(() => {});
   }, []);
 
   const runComparison = async (promptOverride) => {
@@ -55,14 +141,158 @@ export default function ComparisonPage({ customers, onDataUpdated }) {
     }
   };
 
+  const handleRunSimulator = async () => {
+    if (simLoading) return;
+    setSimLoading(true);
+    setError('');
+    try {
+      const res = await api.runSimulator({
+        customerId,
+        scenarioId: selectedScenarioId,
+        model,
+      });
+      setSimResult(res);
+      const list = await api.getSimulatorScenarios().catch(() => null);
+      if (list?.history) setSimHistory(list.history);
+      await onDataUpdated();
+    } catch (err) {
+      setError(err.message || 'Simulator run failed.');
+    } finally {
+      setSimLoading(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
-      <div>
-        <h2 className="text-xl font-bold text-slate-900">Memory Benchmark</h2>
-        <p className="text-xs text-slate-500">
-          Side-by-side live comparison using the same customer prompt and Groq model: stateless baseline vs Hindsight persistent memory.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-bold text-slate-900">Memory Benchmark &amp; Simulator</h2>
+          <p className="text-xs text-slate-500">
+            Live comparison (Stateless vs Hindsight memory), AI Quality Evaluator, and 6-persona AI Customer Simulator.
+          </p>
+        </div>
+
+        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 text-xs font-semibold shadow-sm">
+          <button
+            onClick={() => setSubTab('benchmark')}
+            className={`rounded-lg px-3 py-1.5 transition ${
+              subTab === 'benchmark' ? 'bg-[#635BFF] text-white shadow-sm' : 'text-slate-600'
+            }`}
+          >
+            Side-by-Side Benchmark
+          </button>
+          <button
+            onClick={() => setSubTab('simulator')}
+            className={`rounded-lg px-3 py-1.5 transition ${
+              subTab === 'simulator' ? 'bg-[#635BFF] text-white shadow-sm' : 'text-slate-600'
+            }`}
+          >
+            AI Customer Simulator
+          </button>
+        </div>
       </div>
+
+      {subTab === 'simulator' && (
+        <div className="space-y-5">
+          <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm space-y-4">
+            <div className="grid gap-3 md:grid-cols-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1.5">Target Customer</label>
+                <select
+                  value={customerId}
+                  onChange={(e) => setCustomerId(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm"
+                >
+                  {customers.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.orderReference || c.id})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="md:col-span-2">
+                <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+                  Customer Simulator Scenario
+                </label>
+                <div className="flex gap-2">
+                  <select
+                    value={selectedScenarioId}
+                    onChange={(e) => setSelectedScenarioId(e.target.value)}
+                    className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm"
+                  >
+                    {scenarios.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.title}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    onClick={handleRunSimulator}
+                    disabled={simLoading}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#635BFF] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#5249F5] disabled:opacity-50"
+                  >
+                    <Bot className="h-4 w-4" />
+                    {simLoading ? 'Simulating...' : 'Run Scenario'}
+                  </button>
+                </div>
+              </div>
+            </div>
+            {scenarios.find((s) => s.id === selectedScenarioId) && (
+              <div className="rounded-xl border border-slate-100 bg-slate-50 p-3 text-xs text-slate-600">
+                <strong>Scenario Prompt:</strong> "{scenarios.find((s) => s.id === selectedScenarioId).prompt}"
+              </div>
+            )}
+          </div>
+
+          {simResult && (
+            <div className="space-y-4">
+              <div className="grid gap-4 lg:grid-cols-2">
+                <div className="rounded-2xl border border-rose-200 bg-white p-5 shadow-sm space-y-2">
+                  <div className="text-xs font-bold text-rose-700 uppercase">
+                    Without Memory ({simResult.withoutMemory?.durationMs}ms)
+                  </div>
+                  <p className="text-sm text-slate-800 whitespace-pre-wrap">{simResult.withoutMemory?.content}</p>
+                </div>
+                <div className="rounded-2xl border border-indigo-200 bg-white p-5 shadow-sm space-y-2">
+                  <div className="flex items-center justify-between text-xs font-bold text-indigo-700 uppercase">
+                    <span>With Hindsight ({simResult.withMemory?.durationMs}ms)</span>
+                    <span>
+                      {simResult.recalledCount} memories · {simResult.memoryConflictsCount} conflicts
+                    </span>
+                  </div>
+                  <p className="text-sm text-slate-900 whitespace-pre-wrap">{simResult.withMemory?.content}</p>
+                </div>
+              </div>
+              <QualityEvaluationPanel evalData={simResult.qualityEvaluation} />
+            </div>
+          )}
+
+          {simHistory.length > 0 && (
+            <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm space-y-2">
+              <div className="text-xs font-bold uppercase text-slate-500">
+                Simulator Run History ({simHistory.length})
+              </div>
+              {simHistory.slice(0, 6).map((item) => (
+                <button
+                  key={item.id}
+                  onClick={() => setSimResult(item)}
+                  className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs hover:bg-slate-50"
+                >
+                  <span>
+                    <strong>{item.scenarioTitle}</strong> · {item.customerName}
+                  </span>
+                  <span className="text-slate-500">
+                    Eval {item.qualityEvaluation?.overallScore ?? '—'}/100 · {formatTimestamp(item.timestamp)}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {subTab === 'benchmark' && (
+      <div className="space-y-5">
 
       {/* Controls */}
       <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm space-y-4">
@@ -103,7 +333,7 @@ export default function ComparisonPage({ customers, onDataUpdated }) {
                 className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2.5 text-xs focus:outline-none"
               >
                 <option value="openai/gpt-oss-120b">Standard AI Mode</option>
-                <option value="qwen/qwen3-32b">Deep Reasoning Mode</option>
+                <option value="qwen/qwen3.8-27b">Deep Reasoning Mode</option>
               </select>
               <button
                 onClick={() => runComparison()}
@@ -146,8 +376,19 @@ export default function ComparisonPage({ customers, onDataUpdated }) {
         <div className="space-y-5">
           <div className="grid gap-4 sm:grid-cols-4">
             <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-              <div className="text-[11px] font-semibold uppercase text-slate-400">
-                Relevant Memories
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold uppercase text-slate-400">
+                  Relevant Memories
+                </span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                    result.hindsightConnected
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                      : 'bg-rose-50 text-rose-700 border border-rose-200'
+                  }`}
+                >
+                  Recall: {result.hindsightConnected ? 'Succeeded' : 'Failed'}
+                </span>
               </div>
               <div className="mt-1 text-2xl font-bold text-indigo-700">
                 {result.relevantMemoryCount ?? result.recalledMemories.length}
@@ -289,9 +530,20 @@ export default function ComparisonPage({ customers, onDataUpdated }) {
                 </div>
 
                 <div className="space-y-2">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-indigo-800">
-                    <Sparkles className="h-3.5 w-3.5" />
-                    Retrieved Hindsight Memories ({result.recalledMemories.length}):
+                  <div className="flex items-center justify-between gap-2 text-xs font-semibold text-indigo-800">
+                    <span className="flex items-center gap-1.5">
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Retrieved Hindsight Memories ({result.recalledMemories.length}):
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        result.hindsightConnected
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : 'bg-rose-50 text-rose-700 border border-rose-200'
+                      }`}
+                    >
+                      Recall Status: {result.hindsightConnected ? 'Succeeded' : 'Failed'}
+                    </span>
                   </div>
                   {result.recalledMemories.length > 0 ? (
                     result.recalledMemories.map((m, idx) => (
@@ -319,6 +571,9 @@ export default function ComparisonPage({ customers, onDataUpdated }) {
               </div>
             </div>
           </div>
+          {result.qualityEvaluation && (
+            <QualityEvaluationPanel evalData={result.qualityEvaluation} />
+          )}
         </div>
       )}
 
@@ -359,6 +614,8 @@ export default function ComparisonPage({ customers, onDataUpdated }) {
             ))}
           </div>
         </div>
+      )}
+      </div>
       )}
     </div>
   );

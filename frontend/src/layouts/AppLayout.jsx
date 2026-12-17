@@ -296,7 +296,7 @@ export default function AppLayout({
                   {greeting}, Support Team
                 </h1>
                 <p className="text-xs text-slate-500">
-                  Here’s what’s happening with your customers and Hindsight memory today.
+                  Here’s what’s happening with your customers and persistent memory today.
                 </p>
               </div>
             ) : (
@@ -368,34 +368,34 @@ export default function AppLayout({
                 status={groqStatus}
                 label={
                   groqStatus === 'checking'
-                    ? 'Groq Checking'
+                    ? 'AI Engine Checking'
                     : groqStatus === 'connected'
-                    ? 'Groq Connected'
+                    ? 'AI Engine Connected'
                     : groqStatus === 'disconnected'
-                    ? 'Groq Disconnected'
-                    : 'Groq Error'
+                    ? 'AI Engine Disconnected'
+                    : 'AI Engine Error'
                 }
                 detail={
                   groqStatus === 'connected'
-                    ? `Model: ${health?.groqModel}`
-                    : health?.groq?.operationError || health?.groq?.error || 'Groq error'
+                    ? 'Inference service online'
+                    : health?.groq?.operationError || health?.groq?.error || 'AI service error'
                 }
               />
               <StatusPill
                 status={hindsightStatus}
                 label={
                   hindsightStatus === 'checking'
-                    ? 'Hindsight Checking'
+                    ? 'Memory Checking'
                     : hindsightStatus === 'connected'
-                    ? 'Hindsight Connected'
+                    ? 'Memory Connected'
                     : hindsightStatus === 'disconnected'
-                    ? 'Hindsight Disconnected'
-                    : 'Hindsight Error'
+                    ? 'Memory Disconnected'
+                    : 'Memory Error'
                 }
                 detail={
                   hindsightStatus === 'connected'
-                    ? `Connected to ${health?.hindsightUrl}`
-                    : health?.hindsight?.operationError || health?.hindsight?.error || 'Hindsight error'
+                    ? 'Persistent memory engine active'
+                    : health?.hindsight?.operationError || health?.hindsight?.error || 'Memory engine error'
                 }
               />
             </div>
@@ -428,7 +428,7 @@ export default function AppLayout({
               onClick={onRefreshHealth}
               disabled={checkingHealth}
               className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 shadow-[0_1px_2px_rgba(15,23,42,0.03)] hover:bg-slate-50 disabled:opacity-60 transition"
-              title="Verify Backend, Groq, and Hindsight connections"
+              title="Verify Support Service, AI Engine, and Memory connections"
             >
               <ShieldCheck className={`h-3.5 w-3.5 ${checkingHealth ? 'animate-pulse text-indigo-600' : 'text-emerald-600'}`} />
               <span>{checkingHealth ? 'Checking' : 'Verify'}</span>
@@ -506,12 +506,12 @@ export default function AppLayout({
             {!backendOnline && <span>Backend server is disconnected. </span>}
             {backendOnline && !groqConnected && (
               <span>
-                Groq Error: {health?.groq?.operationError || health?.groq?.error || 'Not configured'}.{' '}
+                AI Engine Error: {health?.groq?.operationError || health?.groq?.error || 'Not configured'}.{' '}
               </span>
             )}
             {backendOnline && !hindsightConnected && (
               <span>
-                Hindsight Error:{' '}
+                Memory Service Error:{' '}
                 {health?.hindsight?.operationError || health?.hindsight?.error || 'Not reachable'}.
               </span>
             )}

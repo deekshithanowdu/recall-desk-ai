@@ -3,7 +3,9 @@ import { KNOWLEDGE_BASE_ARTICLES } from '../data/knowledgeBase.js';
 import { addActivityLog, getStore, persistStore, resetDemoStore } from '../data/store.js';
 import { handleSupportMessage, runMemoryComparison } from '../agents/supportAgent.js';
 import { checkGroqHealth } from '../services/groq.service.js';
+import { getPostgresStatus } from '../db/postgres.js';
 import {
+  analyzeCustomerMemoriesIntelligence,
   checkHindsightHealth,
   ensureCustomerBank,
   getBankConfiguration,
@@ -38,6 +40,7 @@ export async function getHealth(req, res) {
     service: 'RecallDesk AI Backend',
     timestamp: new Date().toISOString(),
     ...status,
+    database: getPostgresStatus(),
     groqConfigured: groq.connected,
     groq: {
       ...groq,
@@ -82,7 +85,7 @@ export async function createCustomer(req, res) {
     id,
     bankId: `${env.hindsightBankPrefix}_${id.toLowerCase().replace(/[^a-z0-9_-]/g, '_')}`,
     name: name.trim(),
-    email: (email || `${name.trim().toLowerCase().replace(/\s+/g, '.')}@example.com`).trim(),
+    email: (email || `${name.trim().toLowerCase().replace(/[^a-z0-9]/g, '')}@gmail.com`).trim(),
     phone: (phone || '').trim(),
     tier: tier || 'Standard',
     orderReference: (orderReference || '').trim().toUpperCase(),
@@ -213,7 +216,7 @@ export function updateConversation(req, res) {
     return res.status(404).json({ error: 'Conversation not found.' });
   }
 
-  const { status, priority, issueCategory, assignedTo } = req.body || {};
+  const { status, priority, issueCategory, assignedTo, channel } = req.body || {};
   if (status && ['open', 'pending', 'resolved'].includes(status)) {
     conversation.status = status;
   }
@@ -225,6 +228,9 @@ export function updateConversation(req, res) {
   }
   if (assignedTo !== undefined) {
     conversation.assignedTo = assignedTo;
+  }
+  if (channel && ['web_chat', 'voice', 'email', 'whatsapp', 'instagram', 'messenger'].includes(channel)) {
+    conversation.channel = channel;
   }
   conversation.updatedAt = new Date().toISOString();
   persistStore();
@@ -242,7 +248,8 @@ export function getConversationById(req, res) {
 }
 
 export async function postChatMessage(req, res) {
-  const { customerId, conversationId, message, model, useMemory = true } = req.body || {};
+  const { customerId, conversationId, message, model, useMemory = true, channel = 'web_chat' } =
+    req.body || {};
   if (!customerId || !message?.trim()) {
     return res.status(400).json({ error: 'customerId and message are required.' });
   }
@@ -254,6 +261,7 @@ export async function postChatMessage(req, res) {
       message: message.trim(),
       model: model || env.groqModel,
       useMemory,
+      channel,
     });
     res.json(result);
   } catch (error) {
@@ -290,12 +298,17 @@ export async function getCustomerMemories(req, res) {
     limit: 50,
     q: req.query.q,
   });
+  const analyzed = analyzeCustomerMemoriesIntelligence(hindsightMemories.items || [], customer);
   const memoryEvents = store.memoryEvents.filter((e) => e.customerId === customer.id);
 
   res.json({
     customer,
     bankId: getCustomerBankId(customer),
-    hindsight: hindsightMemories,
+    hindsight: {
+      ...hindsightMemories,
+      items: analyzed.items,
+    },
+    diagnostics: analyzed.diagnostics,
     memoryEvents,
   });
 }
@@ -580,6 +593,54 @@ export function getAnalytics(req, res) {
     }
   }
 
+  const totalComplaints = resolvedIssues + unresolvedIssues;
+  const issueResolutionRate =
+    totalComplaints > 0 ? Math.round((resolvedIssues / totalComplaints) * 100) : null;
+
+  const firstResponseSamples = store.conversations
+    .map((c) => c.firstResponseMs)
+    .filter((v) => typeof v === 'number');
+  const firstResponseTimeMs =
+    firstResponseSamples.length > 0
+      ? Math.round(firstResponseSamples.reduce((a, b) => a + b, 0) / firstResponseSamples.length)
+      : averageGroqGenerationMs;
+
+  const resolvedSamples = store.conversations.filter((c) => c.status === 'resolved' && c.createdAt);
+  const resolutionDurationsMin = resolvedSamples
+    .map((c) => {
+      const end = new Date(c.resolvedAt || c.updatedAt || c.createdAt).getTime();
+      const start = new Date(c.createdAt).getTime();
+      return Math.max(1, Math.round((end - start) / 60000));
+    })
+    .filter((n) => Number.isFinite(n));
+  const avgResolutionMinutes =
+    resolutionDurationsMin.length > 0
+      ? Math.round(resolutionDurationsMin.reduce((a, b) => a + b, 0) / resolutionDurationsMin.length)
+      : null;
+
+  const fcrResolved = resolvedSamples.filter(
+    (c) => (c.messages || []).filter((m) => m.role === 'user').length <= 1 && !(c.reopenedCount > 0)
+  ).length;
+  const firstContactResolutionRate =
+    resolvedSamples.length > 0 ? Math.round((fcrResolved / resolvedSamples.length) * 100) : null;
+
+  const nowMs = Date.now();
+  const slaTracked = store.conversations.filter((c) => c.slaDeadlineAt);
+  const slaBreachedCount = slaTracked.filter(
+    (c) => c.status !== 'resolved' && new Date(c.slaDeadlineAt).getTime() < nowMs
+  ).length;
+  const slaComplianceRate =
+    slaTracked.length > 0
+      ? Math.round(((slaTracked.length - slaBreachedCount) / slaTracked.length) * 100)
+      : null;
+
+  const ticketResolutionRate =
+    totalConversations > 0 ? Math.round((resolvedConversations / totalConversations) * 100) : null;
+  const recurringComplaintsCount = store.conversations.filter((c) => c.recurringComplaint).length;
+  const pendingApprovalsCount = (store.pendingApprovals || []).filter(
+    (a) => a.status === 'pending'
+  ).length;
+
   res.json({
     summary: {
       totalCustomers,
@@ -592,6 +653,16 @@ export function getAnalytics(req, res) {
       returningCustomers,
       resolvedIssues,
       unresolvedIssues,
+      issueResolutionRate,
+      ticketResolutionRate,
+      firstResponseTimeMs,
+      avgResolutionMinutes,
+      firstContactResolutionRate,
+      slaComplianceRate,
+      slaBreachedCount,
+      recurringComplaintsCount,
+      pendingApprovalsCount,
+      tokenUsage: store.tokenUsage || { promptTokens: 0, completionTokens: 0, totalTokens: 0, requests: 0 },
       successfulRetains,
       failedRetains,
       successfulRecalls,

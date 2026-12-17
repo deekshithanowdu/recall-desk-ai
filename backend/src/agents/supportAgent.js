@@ -5,17 +5,31 @@ import {
   addBenchmarkEntry,
   addExecutionTrace,
   addMemoryEvent,
+  addPendingApproval,
   getStore,
   persistStore,
 } from '../data/store.js';
+import {
+  buildResolutionPlan,
+  evaluateSupportResponse,
+} from './specializedAgents.js';
 import {
   extractCustomerInsights,
   generateSupportReply,
   redactSecrets,
 } from '../services/groq.service.js';
-import { recallMemories, retainMemory } from '../services/hindsight.service.js';
+import {
+  recallMemories,
+  reflectCustomerMemories,
+  retainMemory,
+} from '../services/hindsight.service.js';
 
-function buildMemoryAwareSystemPrompt({ customer, recalledPromptContext, kbArticles = [] }) {
+function buildMemoryAwareSystemPrompt({
+  customer,
+  recalledPromptContext,
+  kbArticles = [],
+  channel = 'web_chat',
+}) {
   const simulatedOrdersText = (customer.simulatedOrders || [])
     .map(
       (o) =>
@@ -58,6 +72,16 @@ RECALLED PERSISTENT MEMORIES FROM HINDSIGHT:
 ${recalledPromptContext || 'No prior Hindsight memories were retrieved for this query yet.'}
 
 ${kbText ? `RELEVANT SUPPORT POLICY / KNOWLEDGE BASE:\n${kbText}\n` : ''}
+CHANNEL FORMATTING (${channel}):
+${
+  channel === 'email'
+    ? '- Format as a clear, courteous email reply with greeting and structured closing.'
+    : channel === 'whatsapp' || channel === 'instagram' || channel === 'messenger'
+    ? '- Keep formatting compact and mobile-friendly for messaging channels.'
+    : channel === 'voice'
+    ? '- Write naturally in concise spoken sentences suitable for voice readback.'
+    : '- Use crisp, helpful support chat formatting.'
+}
 AGENT BEHAVIOR RULES:
 1. Lead directly with a clear, plain-language answer (2–4 concise sentences unless the customer specifically asks for detailed steps). Do not use raw Markdown syntax like **asterisks** or noisy bullet clutter.
 2. Ground your response in the recalled Hindsight memories and customer profile so the customer never repeats themselves.
@@ -165,6 +189,7 @@ export async function handleSupportMessage({
   message,
   model = env.groqModel,
   useMemory = true,
+  channel = 'web_chat',
 }) {
   const turnStartedAt = Date.now();
   const store = getStore();
@@ -172,30 +197,6 @@ export async function handleSupportMessage({
   if (!customer) {
     throw new Error(`Customer not found: ${customerId}`);
   }
-
-  const traceSteps = [
-    {
-      step: 'Customer message received',
-      status: 'completed',
-      timestamp: new Date().toISOString(),
-      detail: `Received "${message.slice(0, 80)}${message.length > 80 ? '...' : ''}"`,
-    },
-    {
-      step: 'Customer identified',
-      status: 'completed',
-      timestamp: new Date().toISOString(),
-      detail: `Identified ${customer.name} (${customer.id}) · Bank ${customer.bankId}`,
-    },
-  ];
-
-  addActivityLog({
-    type: 'session',
-    operation: 'Customer Message Received',
-    status: 'info',
-    customerId: customer.id,
-    customerName: customer.name,
-    detail: `Identified customer ${customer.name} (${customer.id}); incoming message length ${message.length} chars.`,
-  });
 
   let conversation = conversationId
     ? store.conversations.find((c) => c.id === conversationId && c.customerId === customerId)
@@ -210,8 +211,17 @@ export async function handleSupportMessage({
       status: 'open',
       priority: 'Medium',
       assignedTo: 'AI Agent',
+      channel,
       issueCategory: 'General Support',
+      intent: 'Inquiry',
       sentiment: 'Neutral',
+      escalationRecommended: false,
+      escalationReason: null,
+      internalNotes: [],
+      humanTakeover: false,
+      reopenedCount: 0,
+      firstResponseMs: null,
+      slaDeadlineAt: null,
       summary: '',
       reportedIssues: [],
       createdAt: now,
@@ -225,9 +235,44 @@ export async function handleSupportMessage({
       status: 'info',
       customerId: customer.id,
       customerName: customer.name,
+      conversationId: conversation.id,
       detail: `Started new conversation ${conversation.id}`,
     });
   }
+
+  const traceSteps = [
+    {
+      step: 'Customer request received',
+      status: 'completed',
+      timestamp: new Date().toISOString(),
+      detail: `Received "${message.slice(0, 80)}${message.length > 80 ? '...' : ''}"`,
+    },
+    {
+      step: 'Customer identified',
+      status: 'completed',
+      timestamp: new Date().toISOString(),
+      detail: `Identified ${customer.name} (${customer.id}) · Bank ${customer.bankId}`,
+    },
+  ];
+
+  addActivityLog({
+    type: 'session',
+    operation: 'Customer request received',
+    status: 'info',
+    customerId: customer.id,
+    customerName: customer.name,
+    conversationId: conversation.id,
+    detail: `Incoming request (${message.length} chars) for ${conversation.id}.`,
+  });
+  addActivityLog({
+    type: 'session',
+    operation: 'Customer identified',
+    status: 'success',
+    customerId: customer.id,
+    customerName: customer.name,
+    conversationId: conversation.id,
+    detail: `Verified ${customer.name} (${customer.id}) isolated bank ${customer.bankId}.`,
+  });
 
   const userMsgObj = {
     id: `MSG-${Date.now()}-u`,
@@ -249,6 +294,8 @@ export async function handleSupportMessage({
     error: null,
   };
 
+  let reflectSummary = null;
+
   if (useMemory) {
     traceSteps.push({
       step: 'Hindsight recall started',
@@ -256,7 +303,7 @@ export async function handleSupportMessage({
       timestamp: new Date().toISOString(),
       detail: `Querying bank ${customer.bankId}`,
     });
-    recallData = await recallMemories(customer, message);
+    recallData = await recallMemories(customer, message, conversation.id);
     traceSteps.push({
       step: recallData.connected ? 'Hindsight recall succeeded' : 'Hindsight recall failed',
       status: recallData.connected ? 'completed' : 'failed',
@@ -266,6 +313,37 @@ export async function handleSupportMessage({
         ? `Retrieved ${recallData.results.length} memory unit(s)`
         : recallData.error,
     });
+
+    if (
+      recallData.connected &&
+      /(summarize everything|deep reflect|full history|reflect|overall summary|history of my|everything you remember)/i.test(
+        message
+      )
+    ) {
+      const reflectResult = await reflectCustomerMemories(customer, message);
+      if (reflectResult.connected && reflectResult.text) {
+        reflectSummary = reflectResult.text;
+        recallData.promptContext = `${recallData.promptContext}\n\n[HINDSIGHT REFLECT SYNTHESIS]\n${reflectResult.text}`.trim();
+        addActivityLog({
+          type: 'recall',
+          operation: 'Hindsight reflect completed',
+          status: 'success',
+          customerId: customer.id,
+          customerName: customer.name,
+          conversationId: conversation.id,
+          bankId: customer.bankId,
+          durationMs: reflectResult.durationMs,
+          detail: `Synthesized cross-session reflection (${reflectResult.text.length} chars) in ${reflectResult.durationMs}ms.`,
+        });
+        traceSteps.push({
+          step: 'Hindsight reflect completed',
+          status: 'completed',
+          timestamp: new Date().toISOString(),
+          durationMs: reflectResult.durationMs,
+          detail: `Synthesized reflection in ${reflectResult.durationMs}ms`,
+        });
+      }
+    }
   } else {
     traceSteps.push({
       step: 'Hindsight recall skipped',
@@ -281,11 +359,16 @@ export async function handleSupportMessage({
     conversation.issueCategory,
     store.knowledgeBase
   );
+  if (channel && conversation) {
+    conversation.channel = channel;
+  }
+
   const systemPrompt = useMemory
     ? buildMemoryAwareSystemPrompt({
         customer,
         recalledPromptContext: recallData.promptContext,
         kbArticles,
+        channel: conversation.channel || channel,
       })
     : buildStatelessSystemPrompt();
 
@@ -296,14 +379,15 @@ export async function handleSupportMessage({
 
   addActivityLog({
     type: 'llm',
-    operation: 'Groq Generation Started',
+    operation: 'Groq generation started',
     status: 'info',
     customerId: customer.id,
     customerName: customer.name,
+    conversationId: conversation.id,
     detail: `Dispatching prompt to Groq (${model}) with ${recallData.results.length} recalled memory item(s).`,
   });
   traceSteps.push({
-    step: 'Groq response generation started',
+    step: 'Groq generation started',
     status: 'completed',
     timestamp: new Date().toISOString(),
     detail: `Model ${model} with ${recallData.results.length} recalled memory item(s)`,
@@ -318,17 +402,18 @@ export async function handleSupportMessage({
 
     addActivityLog({
       type: 'llm',
-      operation: 'Groq Generation Succeeded',
+      operation: 'Groq generation completed',
       status: 'success',
       customerId: customer.id,
       customerName: customer.name,
+      conversationId: conversation.id,
       detail: `Groq (${llmResult.model}) generated response in ${llmResult.durationMs}ms (${
         useMemory ? 'memory enabled' : 'memory disabled'
       })`,
       durationMs: llmResult.durationMs,
     });
     traceSteps.push({
-      step: 'Groq response generated',
+      step: 'Groq generation completed',
       status: 'completed',
       timestamp: new Date().toISOString(),
       durationMs: llmResult.durationMs,
@@ -337,10 +422,11 @@ export async function handleSupportMessage({
   } catch (error) {
     addActivityLog({
       type: 'llm',
-      operation: 'Groq Generation Failed',
+      operation: 'Groq generation failed',
       status: 'error',
       customerId: customer.id,
       customerName: customer.name,
+      conversationId: conversation.id,
       detail: `Groq LLM error: ${redactSecrets(error.message)}`,
     });
     traceSteps.push({
@@ -363,7 +449,7 @@ export async function handleSupportMessage({
     throw error;
   }
 
-  // 3. INSIGHT EXTRACTION & HINDSIGHT RETAIN
+  // 3. INSIGHT EXTRACTION, HINDSIGHT RETAIN & AI QUALITY EVALUATION (IN PARALLEL)
   let retainResult = null;
   let retainSkipped = false;
   let profileChanges = [];
@@ -378,9 +464,12 @@ export async function handleSupportMessage({
 
     userMsgObj.sentiment = insights.sentiment;
     conversation.issueCategory = insights.issueCategory || conversation.issueCategory;
+    conversation.intent = insights.intent || conversation.intent || 'Inquiry';
     conversation.sentiment = insights.sentiment || conversation.sentiment;
     conversation.frustrationDetected = Boolean(insights.frustrationDetected);
     conversation.frustrationLevel = insights.frustrationLevel || 'Low';
+    conversation.escalationRecommended = Boolean(insights.escalationRecommended);
+    conversation.escalationReason = insights.escalationReason || null;
     conversation.priority = insights.priority || conversation.priority;
     conversation.summary = insights.memorySummary || conversation.summary;
 
@@ -403,75 +492,69 @@ export async function handleSupportMessage({
     if (insights.resolvedComplaint) {
       conversation.status = 'resolved';
     }
+  }
 
-    if (insights.shouldRetain) {
-      traceSteps.push({
-        step: 'Hindsight retain started',
-        status: 'completed',
-        timestamp: new Date().toISOString(),
-        detail: `Persisting ${insights.memoryCategory || 'General'} memory into ${customer.bankId}`,
-      });
-      const retainDocument = [
-        `Customer: ${customer.name} (${customer.id})`,
-        `Category: ${insights.memoryCategory || 'General'} | Issue Type: ${insights.issueCategory}`,
-        `Session: ${conversation.id}`,
-        `Customer Message: ${message}`,
-        `Support Agent Reply: ${llmResult.content}`,
-        customer.orderReference ? `Active Order Reference: ${customer.orderReference}` : null,
-        customer.preferences?.channel && customer.preferences.channel !== 'Not set yet'
-          ? `Current Preferred Channel: ${customer.preferences.channel}`
-          : null,
-        customer.preferences?.notificationFrequency &&
-        customer.preferences.notificationFrequency !== 'Not set yet'
-          ? `Current Notification Frequency: ${customer.preferences.notificationFrequency}`
-          : null,
-        customer.preferences?.responseStyle
-          ? `Current Response Style: ${customer.preferences.responseStyle}`
-          : null,
-        insights.newComplaint ? `Reported Issue: ${insights.newComplaint}` : null,
-      ]
-        .filter(Boolean)
-        .join('\n');
+  let retainPromise = Promise.resolve(null);
+  if (useMemory && insights?.shouldRetain) {
+    traceSteps.push({
+      step: 'Hindsight retain started',
+      status: 'completed',
+      timestamp: new Date().toISOString(),
+      detail: `Persisting ${insights.memoryCategory || 'General'} memory into ${customer.bankId}`,
+    });
+    const retainDocument = [
+      `Customer: ${customer.name} (${customer.id})`,
+      `Category: ${insights.memoryCategory || 'General'} | Issue Type: ${insights.issueCategory}`,
+      `Session: ${conversation.id}`,
+      `Customer Message: ${message}`,
+      `Support Agent Reply: ${llmResult.content}`,
+      customer.orderReference ? `Active Order Reference: ${customer.orderReference}` : null,
+      customer.preferences?.channel && customer.preferences.channel !== 'Not set yet'
+        ? `Current Preferred Channel: ${customer.preferences.channel}`
+        : null,
+      customer.preferences?.notificationFrequency &&
+      customer.preferences.notificationFrequency !== 'Not set yet'
+        ? `Current Notification Frequency: ${customer.preferences.notificationFrequency}`
+        : null,
+      customer.preferences?.responseStyle
+        ? `Current Response Style: ${customer.preferences.responseStyle}`
+        : null,
+      insights.newComplaint ? `Reported Issue: ${insights.newComplaint}` : null,
+    ]
+      .filter(Boolean)
+      .join('\n');
 
-      retainResult = await retainMemory(customer, {
-        content: retainDocument,
-        context: `RecallDesk AI support conversation ${conversation.id} with ${customer.name}`,
-        documentId: `${conversation.id}_${Date.now()}`,
-        category: insights.memoryCategory || 'General',
-        tags: [
-          'customer_support',
-          customer.id.toLowerCase(),
-          conversation.id.toLowerCase(),
-          (insights.memoryCategory || 'general').toLowerCase(),
-        ],
-      });
-      traceSteps.push({
-        step: retainResult.connected ? 'Hindsight retain succeeded' : 'Hindsight retain failed',
-        status: retainResult.connected ? 'completed' : 'failed',
-        timestamp: new Date().toISOString(),
-        durationMs: retainResult.durationMs,
-        detail: retainResult.connected
-          ? `Retained ${insights.memoryCategory || 'General'} memory`
-          : retainResult.error,
-      });
-    } else {
-      retainSkipped = true;
-      addActivityLog({
-        type: 'retain',
-        operation: 'Hindsight Retain Skipped',
-        status: 'warning',
-        customerId: customer.id,
-        customerName: customer.name,
-        bankId: customer.bankId,
-        detail: 'Skipped Hindsight retain: message contained no durable customer facts or preferences.',
-      });
-      traceSteps.push({
-        step: 'Hindsight retain skipped',
-        status: 'skipped',
-        timestamp: new Date().toISOString(),
-        detail: 'No durable facts or preferences detected',
-      });
-    }
+    retainPromise = retainMemory(customer, {
+      content: retainDocument,
+      context: `RecallDesk AI support conversation ${conversation.id} with ${customer.name}`,
+      documentId: `${conversation.id}_${Date.now()}`,
+      conversationId: conversation.id,
+      category: insights.memoryCategory || 'General',
+      tags: [
+        'customer_support',
+        customer.id.toLowerCase(),
+        conversation.id.toLowerCase(),
+        (insights.memoryCategory || 'general').toLowerCase(),
+      ],
+    });
+  } else if (useMemory) {
+    retainSkipped = true;
+    addActivityLog({
+      type: 'retain',
+      operation: 'Hindsight retain skipped',
+      status: 'warning',
+      customerId: customer.id,
+      customerName: customer.name,
+      conversationId: conversation.id,
+      bankId: customer.bankId,
+      detail: 'Skipped Hindsight retain: message contained no durable customer facts or preferences.',
+    });
+    traceSteps.push({
+      step: 'Hindsight retain skipped',
+      status: 'skipped',
+      timestamp: new Date().toISOString(),
+      detail: 'No durable facts or preferences detected',
+    });
   } else {
     traceSteps.push({
       step: 'Hindsight retain skipped',
@@ -481,7 +564,78 @@ export async function handleSupportMessage({
     });
   }
 
+  const [resolvedRetain, qualityEvaluation] = await Promise.all([
+    retainPromise,
+    evaluateSupportResponse({
+      customer,
+      userMessage: message,
+      assistantReply: llmResult.content,
+      recalledMemories: recallData.results,
+      kbArticles,
+      insights,
+    }),
+  ]);
+
+  if (resolvedRetain) {
+    retainResult = resolvedRetain;
+    traceSteps.push({
+      step: retainResult.connected ? 'Hindsight retain succeeded' : 'Hindsight retain failed',
+      status: retainResult.connected ? 'completed' : 'failed',
+      timestamp: new Date().toISOString(),
+      durationMs: retainResult.durationMs,
+      detail: retainResult.connected
+        ? `Retained ${insights.memoryCategory || 'General'} memory`
+        : retainResult.error,
+    });
+  }
+
+  // 4. RESOLUTION PLAN, SLA & APPROVAL QUEUE
+  const resolutionPlan = buildResolutionPlan({
+    customer,
+    conversation,
+    message,
+    insights,
+    kbArticles,
+    recallCount: recallData.results.length,
+    channel: conversation.channel || channel,
+  });
+
+  conversation.slaDeadlineAt = resolutionPlan.slaDeadlineAt;
+  conversation.duplicateTicketId = resolutionPlan.duplicateTicketId;
+  conversation.confidenceScore = resolutionPlan.confidenceScore;
+  conversation.actionPlan = resolutionPlan.actionPlan;
+  if (!conversation.firstResponseMs) {
+    conversation.firstResponseMs = llmResult.durationMs;
+  }
+  if (conversation.status === 'resolved' && !conversation.resolvedAt) {
+    conversation.resolvedAt = new Date().toISOString();
+  }
+
+  let createdApproval = null;
+  if (resolutionPlan.sensitiveAction && store.systemSettings?.requireApprovalForSensitiveActions !== false) {
+    createdApproval = addPendingApproval({
+      customerId: customer.id,
+      customerName: customer.name,
+      conversationId: conversation.id,
+      ...resolutionPlan.sensitiveAction,
+    });
+  }
+
+  traceSteps.push({
+    step: 'Quality evaluation completed',
+    status: 'completed',
+    timestamp: new Date().toISOString(),
+    detail: `Score ${qualityEvaluation.overallScore}/100 · Memory ${qualityEvaluation.memoryUtilizationScore}/100 · Risk ${qualityEvaluation.hallucinationRisk}`,
+  });
+
   const totalDurationMs = Date.now() - turnStartedAt;
+  traceSteps.push({
+    step: 'Response delivered',
+    status: 'completed',
+    timestamp: new Date().toISOString(),
+    durationMs: totalDurationMs,
+    detail: `Delivered memory-powered response in ${totalDurationMs}ms`,
+  });
 
   addExecutionTrace({
     id: `TRC-${Date.now()}`,
@@ -497,11 +651,12 @@ export async function handleSupportMessage({
 
   addActivityLog({
     type: 'session',
-    operation: 'Turn Completed',
+    operation: 'Response delivered',
     status: 'success',
     customerId: customer.id,
     customerName: customer.name,
-    detail: `Completed support turn for ${conversation.id} in ${totalDurationMs}ms.`,
+    conversationId: conversation.id,
+    detail: `Completed support turn and delivered response for ${conversation.id} in ${totalDurationMs}ms.`,
     durationMs: totalDurationMs,
   });
 
@@ -515,13 +670,22 @@ export async function handleSupportMessage({
     totalDurationMs,
     mode: useMemory ? 'with_memory' : 'without_memory',
     issueCategory: insights?.issueCategory || conversation.issueCategory,
+    intent: insights?.intent || conversation.intent || 'Inquiry',
     sentiment: insights?.sentiment || conversation.sentiment,
     frustrationDetected: Boolean(insights?.frustrationDetected),
     frustrationLevel: insights?.frustrationLevel || 'Low',
+    escalationRecommended: Boolean(insights?.escalationRecommended),
+    escalationReason: insights?.escalationReason || null,
+    reflectUsed: Boolean(reflectSummary),
+    reflectSummary,
     recurringComplaint: Boolean(conversation.recurringComplaint),
     previousResolutionsRecognized: conversation.previousResolutionsRecognized || [],
     suggestedReplies: insights?.suggestedReplies || [],
     followUpRecommendation: insights?.followUpRecommendation || null,
+    confidenceScore: resolutionPlan.confidenceScore,
+    actionPlan: resolutionPlan.actionPlan,
+    pendingApproval: createdApproval,
+    qualityEvaluation,
     kbUsed: kbArticles.map((a) => ({ id: a.id, title: a.title, category: a.category })),
     recalledMemories: (recallData.results || []).map((r) => ({
       id: r.id,
@@ -657,6 +821,14 @@ export async function runMemoryComparison({ customerId, message, model = env.gro
     ),
   };
 
+  const qualityEvaluation = await evaluateSupportResponse({
+    customer,
+    userMessage: message,
+    assistantReply: withMemoryRes.content,
+    recalledMemories: recallData.results,
+    kbArticles,
+  });
+
   const benchmarkResult = {
     id: `BMK-${Date.now()}`,
     timestamp: new Date().toISOString(),
@@ -673,6 +845,7 @@ export async function runMemoryComparison({ customerId, message, model = env.gro
     hindsightError: recallData.error,
     personalizationDifferences: differences,
     evaluation,
+    qualityEvaluation,
     withoutMemory: {
       reply: withoutMemoryRes.content,
       model: withoutMemoryRes.model,

@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   AlertCircle,
+  BrainCircuit,
   CheckCircle2,
   Edit3,
   Mail,
@@ -9,6 +11,8 @@ import {
   Phone,
   Plus,
   Search,
+  ShieldAlert,
+  Sparkles,
   UserPlus,
 } from 'lucide-react';
 import { api } from '../services/api';
@@ -30,6 +34,8 @@ export default function CustomersPage({
   const [editForm, setEditForm] = useState(null);
   const [saving, setSaving] = useState(false);
   const [customerActivity, setCustomerActivity] = useState([]);
+  const [intelligence, setIntelligence] = useState(null);
+  const [profileTab, setProfileTab] = useState('profile');
 
   const convCountByCustomer = useMemo(() => {
     const counts = {};
@@ -73,6 +79,10 @@ export default function CustomersPage({
       .getCustomer(selected.id)
       .then((res) => setCustomerActivity(res.memoryEvents || []))
       .catch(() => setCustomerActivity([]));
+    api
+      .getCustomerIntelligence(selected.id)
+      .then((res) => setIntelligence(res))
+      .catch(() => setIntelligence(null));
   }, [selected?.id, conversations.length]);
 
   const handleCreate = async (e) => {
@@ -323,6 +333,148 @@ export default function CustomersPage({
               </div>
             </div>
 
+            <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-100 pb-3 text-xs font-semibold">
+              {[
+                ['profile', 'Profile & Orders'],
+                ['intelligence', 'AI Intelligence & Churn Risk'],
+                ['emotion', 'Emotion Timeline'],
+              ].map(([id, label]) => (
+                <button
+                  key={id}
+                  onClick={() => setProfileTab(id)}
+                  className={`rounded-lg px-3 py-1.5 transition ${
+                    profileTab === id
+                      ? 'bg-[#EEF0FF] text-[#4F46E5]'
+                      : 'text-slate-500 hover:bg-slate-50 hover:text-slate-800'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {profileTab === 'intelligence' && intelligence && (
+              <div className="space-y-4 text-xs">
+                <div className="rounded-xl border border-indigo-100 bg-[#F5F6FF] p-3 text-[11px] text-indigo-900">
+                  <strong>Methodology Note:</strong> {intelligence.isPredictionEstimateDisclaimer}
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2">
+                    <div className="font-bold uppercase tracking-wider text-slate-500 text-[10px]">
+                      Verified Actual Customer Data
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>Conversations: <strong>{intelligence.actualData.totalConversations}</strong></div>
+                      <div>Open Issues: <strong>{intelligence.actualData.openIssuesCount}</strong></div>
+                      <div>Resolved Issues: <strong>{intelligence.actualData.resolvedIssuesCount}</strong></div>
+                      <div>Memory Ops: <strong>{intelligence.actualData.memoryOperationsCount}</strong></div>
+                    </div>
+                    <div className="text-[11px] text-slate-600">
+                      Channels Used: {intelligence.actualData.channelsUsed.join(', ')}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-violet-200 bg-violet-50/40 p-4 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold uppercase tracking-wider text-violet-800 text-[10px]">
+                        AI Predictions (Estimated)
+                      </span>
+                      {intelligence.aiPredictions.vipCustomer && (
+                        <span className="rounded-full bg-[#635BFF] px-2 py-0.5 text-[10px] font-bold text-white">
+                          VIP
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        Churn Risk:{' '}
+                        <strong
+                          className={
+                            intelligence.aiPredictions.churnRiskLevel === 'High'
+                              ? 'text-rose-700'
+                              : intelligence.aiPredictions.churnRiskLevel === 'Medium'
+                              ? 'text-amber-700'
+                              : 'text-emerald-700'
+                          }
+                        >
+                          {intelligence.aiPredictions.churnRiskLevel} ({intelligence.aiPredictions.churnRiskScore}/100)
+                        </strong>
+                      </div>
+                      <div>
+                        Est. CSAT: <strong>{intelligence.aiPredictions.satisfactionPrediction}%</strong>
+                      </div>
+                      <div>Segment: <strong>{intelligence.aiPredictions.loyaltyTier}</strong></div>
+                      <div>Risk Score: <strong>{intelligence.aiPredictions.riskScore}/100</strong></div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-2">
+                  <div className="flex items-center gap-1.5 font-bold text-slate-900">
+                    <Sparkles className="h-4 w-4 text-[#635BFF]" />
+                    Proactive Strategy & Follow-Up Recommendations
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    Strategy: <strong>{intelligence.aiPredictions.communicationStrategy}</strong>
+                  </div>
+                  <ul className="list-disc list-inside space-y-1 text-slate-700">
+                    {intelligence.aiPredictions.proactiveRecommendations.map((rec, i) => (
+                      <li key={i}>{rec}</li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            )}
+
+            {profileTab === 'emotion' && intelligence && (
+              <div className="space-y-3 text-xs">
+                <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-[11px] text-amber-900">
+                  Sentiment labels below are text-based estimates derived from conversation messages, not guaranteed emotional states.
+                </div>
+                {intelligence.emotionTimeline.length > 0 ? (
+                  <div className="space-y-2.5">
+                    {intelligence.emotionTimeline.map((item) => (
+                      <div
+                        key={item.conversationId}
+                        className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-1"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-bold text-slate-900">{item.title}</span>
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                item.sentimentEstimate === 'Negative'
+                                  ? 'bg-rose-100 text-rose-700'
+                                  : item.sentimentEstimate === 'Positive'
+                                  ? 'bg-emerald-100 text-emerald-700'
+                                  : 'bg-slate-200 text-slate-700'
+                              }`}
+                            >
+                              Est. {item.sentimentEstimate}
+                            </span>
+                            {item.frustrationDetected && (
+                              <span className="rounded-full bg-rose-50 border border-rose-200 px-2 py-0.5 text-[10px] font-semibold text-rose-700">
+                                Frustration: {item.frustrationLevel}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <p className="text-slate-600">{item.note}</p>
+                        <div className="text-[10px] text-slate-400">
+                          {item.conversationId} · {formatTimestamp(item.timestamp)}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-slate-500">No conversation sentiment history recorded for this customer yet.</p>
+                )}
+              </div>
+            )}
+
+            {profileTab === 'profile' && (
+            <div className="space-y-6">
+
             {editing && editForm && (
               <form
                 onSubmit={handleSaveEdit}
@@ -545,6 +697,8 @@ export default function CustomersPage({
                 </div>
               </div>
             </div>
+          </div>
+          )}
           </div>
         )}
       </div>

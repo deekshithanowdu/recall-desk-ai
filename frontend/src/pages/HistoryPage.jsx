@@ -1,12 +1,14 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowUpRight, BrainCircuit, Download, Search } from 'lucide-react';
+import { ArrowUpRight, BrainCircuit, Clock, Download, RotateCcw, Search } from 'lucide-react';
 import { CustomerAvatar, formatTimestamp } from '../components/StatusBadge';
+import { api } from '../services/api';
 import { downloadConversationTranscript } from '../utils/exportTranscript';
 
 export default function HistoryPage({
   customers,
   conversations,
   onContinueConversation,
+  onDataUpdated,
 }) {
   const [customerFilter, setCustomerFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -29,7 +31,12 @@ export default function HistoryPage({
   const filtered = useMemo(() => {
     return conversations.filter((conv) => {
       if (customerFilter !== 'all' && conv.customerId !== customerFilter) return false;
-      if (statusFilter !== 'all' && conv.status !== statusFilter) return false;
+      if (statusFilter === 'escalation' && !conv.escalationRecommended && !conv.humanTakeover) {
+        return false;
+      }
+      if (statusFilter !== 'all' && statusFilter !== 'escalation' && conv.status !== statusFilter) {
+        return false;
+      }
       if (!query.trim()) return true;
       const q = query.toLowerCase();
       const custName = customerMap[conv.customerId]?.name?.toLowerCase() || '';
@@ -73,6 +80,7 @@ export default function HistoryPage({
             <option value="open">Open</option>
             <option value="pending">Pending</option>
             <option value="resolved">Resolved</option>
+            <option value="escalation">Escalation Queue</option>
           </select>
 
           <select
@@ -125,6 +133,17 @@ export default function HistoryPage({
                           Frustration: {conv.frustrationLevel || 'Moderate'}
                         </span>
                       )}
+                      {conv.channel && (
+                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
+                          {conv.channel}
+                        </span>
+                      )}
+                      {conv.slaDeadlineAt && conv.status !== 'resolved' && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 border border-indigo-200 px-2 py-0.5 text-[10px] font-medium text-indigo-700">
+                          <Clock className="h-3 w-3" />
+                          SLA: {formatTimestamp(conv.slaDeadlineAt)}
+                        </span>
+                      )}
                       <span
                         className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase ${
                           conv.status === 'resolved'
@@ -145,6 +164,18 @@ export default function HistoryPage({
                 </div>
 
                 <div className="flex items-center gap-2">
+                  {conv.status === 'resolved' && (
+                    <button
+                      onClick={async () => {
+                        await api.reopenConversation(conv.id);
+                        if (onDataUpdated) await onDataUpdated();
+                      }}
+                      className="inline-flex items-center gap-1 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-100 transition"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Reopen
+                    </button>
+                  )}
                   <button
                     onClick={() => downloadConversationTranscript(conv, cust)}
                     className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"

@@ -15,6 +15,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { CustomerAvatar, formatTimestamp } from '../components/StatusBadge';
+import { api } from '../services/api';
 
 const CATEGORY_COLORS = [
   'bg-[#635BFF]',
@@ -201,6 +202,19 @@ export default function DashboardPage({
   onContinueConversation,
 }) {
   const [aiSlideIdx, setAiSlideIdx] = useState(0);
+  const [runningMemCheck, setRunningMemCheck] = useState(false);
+
+  const handleRunMemoryCheck = async () => {
+    if (runningMemCheck) return;
+    setRunningMemCheck(true);
+    try {
+      const targetId = customers[0]?.id || 'CUST001';
+      await api.testRecall(targetId, 'Check active order preferences and open issues');
+      if (onRetry) await onRetry();
+    } finally {
+      setRunningMemCheck(false);
+    }
+  };
 
   const customerNameById = useMemo(
     () => Object.fromEntries(customers.map((c) => [c.id, c.name])),
@@ -215,7 +229,7 @@ export default function DashboardPage({
           Loading RecallDesk AI Operations Dashboard...
         </div>
         <p className="mt-1 text-xs text-slate-500">
-          Verifying Backend, Groq, and Hindsight connectivity and fetching live metrics.
+          Verifying Support Service, AI Engine, and Memory connectivity and fetching live metrics.
         </p>
       </div>
     );
@@ -544,11 +558,23 @@ export default function DashboardPage({
 
         {/* Memory Success Rate Donut + Sentiment Breakdown */}
         <div className="rounded-2xl border border-slate-200/70 bg-white p-5 shadow-[0_1px_3px_rgba(15,23,42,0.03)] lg:col-span-5">
-          <div className="mb-4">
-            <h3 className="text-sm font-bold text-slate-900">Memory & Sentiment Health</h3>
-            <p className="text-xs text-slate-500">
-              Actual Hindsight operation rate & conversation sentiment
-            </p>
+          <div className="mb-4 flex items-start justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">Memory & Sentiment Health</h3>
+              <p className="text-xs text-slate-500">
+                Actual memory operation rate &amp; conversation sentiment
+              </p>
+            </div>
+            {attemptedMemoryOps === 0 && (
+              <button
+                onClick={handleRunMemoryCheck}
+                disabled={runningMemCheck}
+                className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-[#EEF0FF] px-2.5 py-1 text-[11px] font-semibold text-[#4F46E5] hover:bg-indigo-100 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3 w-3 ${runningMemCheck ? 'animate-spin' : ''}`} />
+                {runningMemCheck ? 'Checking...' : 'Run Check'}
+              </button>
+            )}
           </div>
 
           <div className="flex flex-col sm:flex-row items-center gap-6">
@@ -582,7 +608,7 @@ export default function DashboardPage({
               </svg>
               <div className="absolute text-center">
                 <div className="text-lg font-bold text-slate-900">
-                  {memoryRatePct !== null ? `${memoryRatePct}%` : '—'}
+                  {memoryRatePct !== null ? `${memoryRatePct}%` : 'N/A'}
                 </div>
                 <div className="text-[9px] font-medium text-slate-400">
                   {attemptedMemoryOps} ops
@@ -622,7 +648,7 @@ export default function DashboardPage({
             <div className="flex items-center gap-2">
               <Database className="h-4 w-4 text-[#635BFF]" />
               <h3 className="text-sm font-bold text-slate-900">
-                Hindsight Status & Latest Trace
+                Persistent Memory &amp; Execution Trace
               </h3>
             </div>
             <span
@@ -632,14 +658,14 @@ export default function DashboardPage({
                   : 'bg-rose-50 text-rose-700'
               }`}
             >
-              {hindsightConnected ? 'Hindsight Connected' : 'Hindsight Error'}
+              {hindsightConnected ? 'Memory Active' : 'Memory Error'}
             </span>
           </div>
 
           <div className="grid gap-2.5 sm:grid-cols-2 text-xs">
             <div className="rounded-xl bg-slate-50 p-3 border border-slate-100">
               <div className="text-[10px] font-semibold uppercase text-slate-400">
-                Last Successful Retain
+                Last Memory Saved
               </div>
               {hindsightSummary.lastSuccessfulRetain ? (
                 <div className="mt-1 text-slate-700">
@@ -654,7 +680,7 @@ export default function DashboardPage({
 
             <div className="rounded-xl bg-slate-50 p-3 border border-slate-100">
               <div className="text-[10px] font-semibold uppercase text-slate-400">
-                Last Successful Recall
+                Last Memory Recalled
               </div>
               {hindsightSummary.lastSuccessfulRecall ? (
                 <div className="mt-1 text-slate-700">
@@ -670,7 +696,7 @@ export default function DashboardPage({
 
           {hindsightSummary.recentErrors?.length > 0 && (
             <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
-              <strong>Recent Hindsight Error:</strong> {hindsightSummary.recentErrors[0].detail}
+              <strong>Recent Memory Alert:</strong> {hindsightSummary.recentErrors[0].detail}
             </div>
           )}
 
@@ -694,7 +720,9 @@ export default function DashboardPage({
                       ) : (
                         <Clock className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                       )}
-                      <span className="truncate">{st.step}</span>
+                      <span className="truncate">
+                        {st.step.replace(/Hindsight /gi, 'Memory ').replace(/Groq /gi, 'AI ')}
+                      </span>
                     </span>
                     {st.durationMs !== undefined && (
                       <span className="text-[10px] text-slate-400 shrink-0">{st.durationMs}ms</span>
@@ -716,7 +744,7 @@ export default function DashboardPage({
             <div>
               <h3 className="text-sm font-bold text-slate-900">Customer Memory Timeline</h3>
               <p className="text-xs text-slate-500">
-                Recent Hindsight storage, retrieval, and preference updates
+                Recent memory storage, retrieval, and preference updates
               </p>
             </div>
             <button
